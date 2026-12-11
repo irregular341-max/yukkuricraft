@@ -1,0 +1,12 @@
+{
+  "entity.yukkuricraft.yukkuri": "Yukkuri",
+  "item.yukkuricraft.yukkuri_spawn_egg": "Yukkuri Spawn Egg",
+  "item.yukkuricraft.zehat": "Ze Hat",
+  "item.yukkuricraft.reimu_bow": "Reimu's Bow",
+  "block.yukkuricraft.yukkuri_nest": "Yukkuri Nest",
+  "message.yukkuricraft.not_full": "This Yukkuri isn't full enough to breed.",
+  "message.yukkuricraft.no_nest": "This Yukkuri needs a covered nest first.",
+  "message.yukkuricraft.no_partner": "Its nest needs a partner of a different type.",
+  "item.yukkuricraft.grass_dango": "Grass Dango",
+  "itemGroup.yukkuricraft.main": "Yukkuricraft"
+}

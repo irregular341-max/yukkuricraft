@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "food",
+  "ingredients": [
+    { "item": "minecraft:short_grass" },
+    { "item": "minecraft:short_grass" },
+    { "item": "minecraft:short_grass" },
+    { "item": "minecraft:stick" }
+  ],
+  "result": { "id": "yukkuricraft:grass_dango", "count": 1 }
+}

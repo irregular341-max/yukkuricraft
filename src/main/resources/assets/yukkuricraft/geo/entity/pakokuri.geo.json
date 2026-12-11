@@ -1,0 +1,82 @@
+{
+	"format_version": "1.12.0",
+	"minecraft:geometry": [
+		{
+			"description": {
+				"identifier": "geometry.unknown",
+				"texture_width": 8,
+				"texture_height": 8,
+				"visible_bounds_width": 2,
+				"visible_bounds_height": 1.5,
+				"visible_bounds_offset": [0, 0.25, 0]
+			},
+			"bones": [
+				{
+					"name": "fullBody",
+					"pivot": [0, 1.21667, 0]
+				},
+				{
+					"name": "Eyes",
+					"parent": "fullBody",
+					"pivot": [0, 0, 0]
+				},
+				{
+					"name": "right_eye",
+					"parent": "Eyes",
+					"pivot": [0.85, 1.325, -1.0125],
+					"cubes": [
+						{
+							"origin": [0.23125, 1.025, -1.2],
+							"size": [0.75, 0.75, 0.5],
+							"uv": {
+								"north": {"uv": [0, 0], "uv_size": [0, 0]},
+								"east": {"uv": [0, 0], "uv_size": [0, 0]},
+								"south": {"uv": [0, 1], "uv_size": [1.5, 1]},
+								"west": {"uv": [0, 0], "uv_size": [0, 0]},
+								"up": {"uv": [0, 0], "uv_size": [0, 0]},
+								"down": {"uv": [0, 0], "uv_size": [0, 0]}
+							}
+						}
+					]
+				},
+				{
+					"name": "left_eye",
+					"parent": "Eyes",
+					"pivot": [-0.85, 1.325, -1.0125],
+					"cubes": [
+						{
+							"origin": [-0.9875, 1.025, -1.2],
+							"size": [0.75, 0.75, 0.5],
+							"uv": {
+								"north": {"uv": [0, 0], "uv_size": [0, 0]},
+								"east": {"uv": [0, 0], "uv_size": [0, 0]},
+								"south": {"uv": [0, 0], "uv_size": [0, 0]},
+								"west": {"uv": [0, 0], "uv_size": [0, 0]},
+								"up": {"uv": [0, 0], "uv_size": [0, 0]},
+								"down": {"uv": [0, 0], "uv_size": [0, 0]}
+							}
+						}
+					]
+				},
+				{
+					"name": "body",
+					"parent": "fullBody",
+					"pivot": [0, 1, 0],
+					"cubes": [
+						{"origin": [-1, 0, -1], "size": [2, 2, 2], "uv": [0, 0]}
+					]
+				},
+				{
+					"name": "Accessory",
+					"parent": "fullBody",
+					"pivot": [0, 2.1, 0]
+				},
+				{
+					"name": "Hair",
+					"parent": "fullBody",
+					"pivot": [0, 2, 0]
+				}
+			]
+		}
+	]
+}

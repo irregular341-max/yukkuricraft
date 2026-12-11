@@ -1,0 +1,15 @@
+{
+  "replace": false,
+  "values": [
+    "#minecraft:small_flowers",
+    "#minecraft:tall_flowers",
+    "minecraft:short_grass",
+    "minecraft:tall_grass",
+    "minecraft:fern",
+    "minecraft:large_fern",
+    "minecraft:sugar_cane",
+    "minecraft:red_mushroom",
+    "minecraft:brown_mushroom",
+    "minecraft:pumpkin"
+  ]
+}
