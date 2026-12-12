@@ -26,6 +26,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.AgeableMob;
@@ -42,6 +43,7 @@ import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
@@ -70,6 +72,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
 import software.bernie.geckolib.animation.AnimatableManager;
@@ -93,7 +97,8 @@ import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
 import yukkuricraft.item.ModItems;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
-// Babies start at age -24000 and count up to 0 (adult), 1 per tick = 20 minutes total.
+// Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
+// adolescent stage another 4 (see NEWBORN_BEST_TICKS and ADOLESCENT_BEST_TICKS).
 @SuppressWarnings({"resource", "NullableProblems"}) // Level needs no closing; vanilla annotates its overrides
 public class YukkuriEntity extends Animal implements GeoEntity {
     private static final RawAnimation IDLE = RawAnimation.begin().thenLoop("animation.yukkuri.idle");
@@ -120,10 +125,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Hunger bar: 0 = starving, MAX_HUNGER = full. It drops 1 point every HUNGER_DECAY_TICKS (1200 = 1 minute).
     private static final int MAX_HUNGER = 20;
     private static final int HUNGER_DECAY_TICKS = 1200;
-    // Babies grow up slowly: at BABY_GROWTH_RATE they take twice as long as vanilla's 20 minutes. Eating doesn't
-    // speed that up. A hungry baby grows slower still: full (FULL_HUNGER) is the normal pace, and it drops
+    // Babies grow up slowly: at best pace (well fed) a newborn takes 4 in-game days to become an adolescent and an
+    // adolescent another 4 to become an adult. Eating doesn't speed that up. A hungry baby grows slower still: full (FULL_HUNGER) is the normal pace, and it drops
     // steadily to STARVING_GROWTH_FACTOR of that when it's starving.
-    private static final float BABY_GROWTH_RATE = 0.5f;
+    private static final int BABY_AGE_SPAN = 24000;           // age ticks from birth to adult
+    private static final int NEWBORN_BEST_TICKS = 96000;      // 4 in-game days
+    private static final int ADOLESCENT_BEST_TICKS = 96000;   // 4 in-game days
     private static final float STARVING_GROWTH_FACTOR = 0.2f;
 
     // Items a Yukkuri will eat besides anything with food properties: edit data/yukkuricraft/tags/item/yukkuri_edible.json
@@ -147,10 +154,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Both parents lose BREEDING_COST_BASE hunger at conception; the mother loses PER_BABY more per baby at birth.
     private static final int BREEDING_COST_BASE = 3;
     private static final int BREEDING_COST_PER_BABY = 1;
-    private static final int GESTATION_TICKS = 6000;         // 5 minutes
+    private static final int GESTATION_TICKS = 48000;        // 2 in-game days
     private static final int PREGNANCY_MIN_HUNGER = 8;       // the pregnancy only advances while at least this well fed
     private static final int PREGNANT_HUNGER_FACTOR = 2;     // a pregnant Yukkuri gets hungry this many times faster
     private static final int OVERDUE_BIRTH_TICKS = 2400;     // gives birth wherever it is if it can't get to the nest
+    private static final int MAX_LITTERS = 2;            // a nest raises at most this many litters at a time
     private static final int POSTPARTUM_TICKS = 6000;        // after the birth it may still eat from the stash
 
     // Carrying: most items in hand. Marisa carries more while she's wearing her hat.
@@ -286,6 +294,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private long homeBlockedLast = -1;        // game time of its latest failed attempt
     private final Map<BlockPos, Long> abandonedNests = new HashMap<>(); // nest -> game time it's forgotten
     private int postpartumTicks;
+    private long litterId;                    // babies born together share this (the game time of the birth)
 
     private int lastCarryTick;   // when it last picked something up
 
@@ -386,6 +395,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
         }
         tag.putInt("Postpartum", this.postpartumTicks);
+        tag.putLong("Litter", this.litterId);
     }
 
     @Override
@@ -420,6 +430,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.pregnancyPartnerEyes = tag.contains("PartnerEyes")
                 ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
         this.postpartumTicks = tag.getInt("Postpartum");
+        this.litterId = tag.getLong("Litter");
         if (tag.contains("Hunger")) {
             this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
@@ -616,8 +627,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
         String hungerLine = "Hunger " + this.hunger + "/" + MAX_HUNGER;
         if (this.isBaby()) {
-            // Shown against the best pace this mod allows (BABY_GROWTH_RATE), so a full baby reads 100%
-            hungerLine += ", growing at " + Math.round(this.getGrowthRate() / BABY_GROWTH_RATE * 100) + "% pace";
+            // Shown against the best pace for its stage, so a full baby reads 100%
+            hungerLine += ", growing at " + Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100) + "% pace";
         }
         player.sendSystemMessage(Component.literal(hungerLine));
 
@@ -641,6 +652,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)
                     + ", " + describeYoung(this.homeNestPos)));
         }
+        player.sendSystemMessage(Component.literal("Doing: " + this.describeGoals()
+                + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to " + describePos(this.routeTarget, player))));
         if (!this.getMainHandItem().isEmpty()) {
             player.sendSystemMessage(Component.literal("Carrying: " + this.getMainHandItem().getCount() + " "
                     + this.getMainHandItem().getHoverName().getString()));
@@ -679,19 +692,58 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return "a place to dig exists nearby; it checks every few seconds";
     }
 
+    // Names of the AI goals running right now, e.g. "RevisitFood, EatDropped": what it's up to
+    private String describeGoals() {
+        List<String> names = new ArrayList<>();
+        for (WrappedGoal wrapped : this.goalSelector.getAvailableGoals()) {
+            if (wrapped.isRunning()) {
+                Class<?> type = wrapped.getGoal().getClass();
+                String name = type.getSimpleName().isEmpty() ? type.getSuperclass().getSimpleName() : type.getSimpleName();
+                names.add(name.replace("Goal", ""));
+            }
+        }
+        return names.isEmpty() ? "idle" : String.join(", ", names);
+    }
+
     private boolean isAbandonedAnything() {
         return !this.abandonedNests.isEmpty();
+    }
+
+    // The living babies born at this nest
+    private List<YukkuriEntity> livingYoung(BlockPos nest) {
+        return this.level().getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
+                y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos));
+    }
+
+    // How many litters this nest has going: groups of living babies born together, plus one for a pregnancy
+    private int countLitters(BlockPos nest) {
+        Set<Long> litters = new HashSet<>();
+        for (YukkuriEntity baby : this.livingYoung(nest)) {
+            litters.add(baby.litterId);
+        }
+        int count = litters.size();
+        for (YukkuriEntity parent : getNestOccupants(this.level(), nest)) {
+            if (parent.pregnant) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // A nest raises at most MAX_LITTERS litters at once. True if this Yukkuri's nest has room for another.
+    private boolean nestHasRoomForLitter() {
+        return this.nestPos == null || this.countLitters(this.nestPos) < MAX_LITTERS;
     }
 
     // "3 babies (1 newborn)": the living babies born at this nest. Babies are counted against the nest they
     // were born at, and stop counting once they've grown up and settled elsewhere.
     private String describeYoung(BlockPos nest) {
-        List<YukkuriEntity> young = this.level().getEntitiesOfClass(YukkuriEntity.class,
-                new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
-                y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos));
+        List<YukkuriEntity> young = this.livingYoung(nest);
         long newborns = young.stream().filter(YukkuriEntity::isNewborn).count();
         String text = young.size() + (young.size() == 1 ? " baby" : " babies");
-        return newborns > 0 ? text + " (" + newborns + " newborn)" : text;
+        text = newborns > 0 ? text + " (" + newborns + " newborn)" : text;
+        long litters = young.stream().map(y -> y.litterId).distinct().count();
+        return litters > 1 ? text + " in " + litters + " litters" : text;
     }
 
     private static String capitalize(String text) {
@@ -779,11 +831,18 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return this.hunger;
     }
 
-    // How fast this baby is growing, as a fraction of vanilla's pace (0.5 = twice as long)
+    // The best pace for the stage this baby is in: the age ticks the stage spans, over the world ticks it should take
+    private float bestGrowthRate() {
+        return this.isNewborn()
+                ? (BABY_AGE_SPAN + NEWBORN_AGE_THRESHOLD) / (float) NEWBORN_BEST_TICKS
+                : -NEWBORN_AGE_THRESHOLD / (float) ADOLESCENT_BEST_TICKS;
+    }
+
+    // How fast this baby is growing, as a fraction of vanilla's pace (0.1 = ten times as long)
     public float getGrowthRate() {
         float hungerFactor = this.hunger >= FULL_HUNGER ? 1.0f
                 : STARVING_GROWTH_FACTOR + (1.0f - STARVING_GROWTH_FACTOR) * this.hunger / FULL_HUNGER;
-        return BABY_GROWTH_RATE * hungerFactor;
+        return this.bestGrowthRate() * hungerFactor;
     }
 
     public boolean isHungry() {
@@ -1310,11 +1369,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         YukkuriType otherType = this.pregnancyPartnerType != null ? this.pregnancyPartnerType : this.getYukkuriType();
         EyeSet otherEyes = this.pregnancyPartnerEyes != null ? this.pregnancyPartnerEyes : this.getEyeSet();
         int litter = Math.max(1, this.litterSize);
+        long litterTag = level.getGameTime();
 
         for (int i = 0; i < litter; i++) {
             YukkuriEntity baby = this.createBaby(level, this.getYukkuriType(), otherType,
                     this.getEyeSet(), otherEyes, this.nestPos);
             if (baby != null) {
+                baby.litterId = litterTag;
                 baby.moveTo(at.getX() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, at.getY(),
                         at.getZ() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, 0.0f, 0.0f);
                 level.addFreshEntityWithPassengers(baby);
@@ -1987,7 +2048,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Breeding rules: needs to be full and share a nest with a partner of a different type
     @Override
     public boolean canFallInLove() {
-        return super.canFallInLove() && !this.pregnant && this.isFull() && this.hasNest() && this.hasNestPartner();
+        return super.canFallInLove() && !this.pregnant && this.isFull() && this.hasNest() && this.hasNestPartner()
+                && this.nestHasRoomForLitter();
     }
 
     // Breeding rules: only its nest partner (a different type), both full, both close to the nest
@@ -2000,7 +2062,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 && this.nestPos != null && this.nestPos.equals(partner.nestPos)
                 && !this.pregnant && !partner.pregnant
                 && this.isFull() && partner.isFull()
-                && this.isNearNest() && partner.isNearNest();
+                && this.isNearNest() && partner.isNearNest()
+                && this.nestHasRoomForLitter();
     }
 
     // Tell the player why an adult won't accept breeding food, instead of silently ignoring it
@@ -2015,6 +2078,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             String problem = !this.isFull() ? "message.yukkuricraft.not_full"
                     : !this.hasNest() ? "message.yukkuricraft.no_nest"
                     : !this.hasNestPartner() ? "message.yukkuricraft.no_partner"
+                    : !this.nestHasRoomForLitter() ? "message.yukkuricraft.litters_full"
                     : null;
             if (problem != null) {
                 player.displayClientMessage(Component.translatable(problem), true);

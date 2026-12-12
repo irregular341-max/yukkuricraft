@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {
+      "fabric:type": "fabric:components",
+      "base": { "item": "minecraft:potion" },
+      "components": {
+        "minecraft:potion_contents": { "potion": "minecraft:mundane" }
+      }
+    },
+    { "item": "minecraft:wheat" },
+    { "item": "minecraft:mud" },
+    { "item": "minecraft:dandelion" }
+  ],
+  "result": { "id": "yukkuricraft:suspicious_dough", "count": 1 }
+}

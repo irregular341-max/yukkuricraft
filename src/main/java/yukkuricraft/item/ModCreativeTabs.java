@@ -20,6 +20,7 @@ public class ModCreativeTabs {
                     .icon(() -> new ItemStack(ModItems.ZEHAT))
                     .displayItems((parameters, output) -> {
                         output.accept(ModItems.YUKKURI_SPAWN_EGG);
+                        output.accept(ModItems.SUSPICIOUS_DOUGH);
                         output.accept(ModItems.YUKKURI_NEST);
                         output.accept(ModItems.ZEHAT);
                         output.accept(ModItems.REIMU_BOW);

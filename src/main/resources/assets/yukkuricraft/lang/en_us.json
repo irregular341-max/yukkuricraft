@@ -4,11 +4,16 @@
   "item.yukkuricraft.zehat": "Ze Hat",
   "item.yukkuricraft.reimu_bow": "Reimu's Bow",
   "item.yukkuricraft.gohei": "Gohei",
+  "item.yukkuricraft.suspicious_dough": "Suspicious Dough",
+  "message.yukkuricraft.summoned": "A GREAT EVIL HAS RISEN FROM THE BOWELS OF THE EARTH",
+  "message.yukkuricraft.summoned_where": "Something stirs about %s blocks to the %s.",
+  "message.yukkuricraft.no_site": "There is nowhere suitable nearby. Find some open grass or dirt.",
   "container.yukkuricraft.nest": "Yukkuri Nest",
   "block.yukkuricraft.yukkuri_nest": "Yukkuri Nest",
   "message.yukkuricraft.not_full": "This Yukkuri isn't full enough to breed.",
   "message.yukkuricraft.no_nest": "This Yukkuri needs a covered nest first.",
   "message.yukkuricraft.no_partner": "Its nest needs a partner of a different type.",
+  "message.yukkuricraft.litters_full": "Its nest already has too many little ones to raise.",
   "item.yukkuricraft.grass_dango": "Grass Dango",
   "itemGroup.yukkuricraft.main": "Yukkuricraft"
 }

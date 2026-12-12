@@ -1,13 +1,16 @@
 package yukkuricraft.item;
 
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SpawnEggItem;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.block.ModBlocks;
@@ -28,6 +31,10 @@ public class ModItems {
     public static final Item GOHEI = register("gohei",
             new GoheiItem(new Item.Properties().stacksTo(1)));
 
+    // Right-click to bring six Yukkuri into the world somewhere nearby. Used up. Players start with one; craftable too.
+    public static final Item SUSPICIOUS_DOUGH = register("suspicious_dough",
+            new SummoningDoughItem(new Item.Properties()));
+
     public static final Item YUKKURI_NEST = register("yukkuri_nest",
             new BlockItem(ModBlocks.YUKKURI_NEST, new Item.Properties()));
 
@@ -41,7 +48,20 @@ public class ModItems {
                 ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, name), item);
     }
 
+    private static final String STARTER_TAG = "yukkuricraft_starter_dough"; // saved with the player
+    private static final int STARTER_DOUGH = 1; // each one brings six Yukkuri
+
+    // Every player gets some dough the first time they join a world
+    private static void giveStarterDough(ServerPlayer player) {
+        if (player.getTags().contains(STARTER_TAG)) {
+            return;
+        }
+        player.addTag(STARTER_TAG);
+        player.getInventory().placeItemBackInInventory(new ItemStack(SUSPICIOUS_DOUGH, STARTER_DOUGH));
+    }
+
     public static void register() {
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> giveStarterDough(handler.getPlayer()));
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS)
                 .register(entries -> entries.accept(YUKKURI_NEST));
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FOOD_AND_DRINKS)
@@ -53,6 +73,7 @@ public class ModItems {
                     entries.accept(ZEHAT);
                     entries.accept(REIMU_BOW);
                     entries.accept(GOHEI);
+                    entries.accept(SUSPICIOUS_DOUGH);
                 });
     }
 }
