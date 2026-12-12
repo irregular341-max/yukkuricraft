@@ -8,6 +8,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import yukkuricraft.entity.YukkuriEntity;
 
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 

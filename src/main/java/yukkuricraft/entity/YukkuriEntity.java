@@ -3,6 +3,7 @@ package yukkuricraft.entity;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -44,6 +45,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -221,6 +223,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "nest_blocks"));
     private static final int NEST_SEARCH_RADIUS = 10;     // blocks sideways when looking for an unclaimed nest
     private static final int NEST_SEARCH_HEIGHT = 3;      // blocks up and down
+    public static final int BURROW_SEARCH_RANGE = 8;      // how far it looks for a hillside to dig a burrow into
+    public static final int BURROW_SEARCH_HEIGHT = 2;
+    private static final int BUILD_MIN_HUNGER = 10;       // too hungry to dig a burrow below this
     private static final int JOIN_SEARCH_RADIUS = 32;     // how far to look for a nest with a free place
     private static final int NEST_LOOKUP_RADIUS = 48;     // how far to look for a nest's residents
     private static final int NEST_MIN_SPACING = 8;        // nests must be at least this far apart
@@ -687,34 +692,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return false;
     }
 
-    // ---- Moving to a better nest ----
-
-    // Is this one free to leave its nest for a better one? Only a lone adult: a pair would be split up, and
-    // a nest with young still being fed can't be left behind.
-    public boolean canRelocateNest() {
-        return !this.isBaby() && this.nestPos != null && !this.pregnant && this.postpartumTicks <= 0
-                && getNestOccupants(this.level(), this.nestPos).size() <= 1
-                && !nestHasYoung(this.level(), this.nestPos);
-    }
-
-    public static boolean nestHasYoung(Level level, BlockPos nest) {
-        return !level.getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
-                y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos)).isEmpty();
-    }
-
-    // Moves in to a new nest, taking the stash with it
-    public void moveNest(BlockPos newNest) {
-        BlockPos old = this.nestPos;
-        this.setNestPos(newNest);
-        if (old == null) {
-            return;
-        }
-        for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class,
-                new AABB(old).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
-            item.setPos(newNest.getX() + 0.5, newNest.getY() + 0.3, newNest.getZ() + 0.5);
-            item.setDeltaMovement(Vec3.ZERO);
-        }
-    }
 
     private boolean isNearNest() {
         return this.nestPos != null
@@ -761,6 +738,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     //  1. join a nest where a Yukkuri of a different type lives alone (this forms a pair), or
     //  2. adopt a roofed nest block or carpet nearby that nobody has claimed and isn't next to another nest.
     public boolean trySettle() {
+        return this.trySettle(true);
+    }
+
+    // With weighDigging, a free nest is passed over if a burrow it could dig nearby would rate higher
+    // (BuildNestGoal then digs it). BuildNestGoal calls this with false when it turns out it can't dig.
+    public boolean trySettle(boolean weighDigging) {
         if (this.nestPos != null) {
             return true;
         }
@@ -811,10 +794,49 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
         }
         if (bestNest != null) {
+            if (weighDigging && this.canDigNow() && this.bestBurrowScore() > bestScore) {
+                return false; // a burrow it could dig is better than this nest: let it dig
+            }
             this.setNestPos(bestNest);
             return true;
         }
         return false;
+    }
+
+    // Is it able to dig a burrow right now (allowed to grief, and not too hungry)?
+    private boolean canDigNow() {
+        return this.hunger >= BUILD_MIN_HUNGER
+                && this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
+    }
+
+    // The best score a dirt burrow dug somewhere nearby would get, or -1 if there's nowhere to dig one.
+    // Same sites BuildNestGoal considers. A finished burrow also gets the opening bonus, so the score is
+    // comparable with NestQuality.bestScore of an existing nest.
+    private int bestBurrowScore() {
+        Level level = this.level();
+        BlockPos origin = this.blockPosition();
+        int best = -1;
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-BURROW_SEARCH_RANGE, -BURROW_SEARCH_HEIGHT, -BURROW_SEARCH_RANGE),
+                origin.offset(BURROW_SEARCH_RANGE, BURROW_SEARCH_HEIGHT, BURROW_SEARCH_RANGE))) {
+            if (!level.isLoaded(pos) || !level.getBlockState(pos).isAir() || isRoofed(level, pos)
+                    || !NestQuality.isSturdy(level, pos.below(), Direction.UP)
+                    || !this.isFarEnoughFromNatal(pos)) {
+                continue;
+            }
+            for (Direction dir : Direction.Plane.HORIZONTAL) {
+                BlockPos first = pos.relative(dir);
+                BlockPos second = first.relative(dir);
+                if (!NestQuality.canDigBurrow(level, first, second)) {
+                    continue;
+                }
+                int score = NestQuality.score(level, second, dir.getOpposite(), true) + NestQuality.OPENING_BONUS;
+                if (score > best && this.isNestSpotFree(level, second)) {
+                    best = score;
+                }
+            }
+        }
+        return best;
     }
 
     // Runs every couple of seconds: drop the nest if it's gone or uncovered, step aside if two of the
