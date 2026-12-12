@@ -644,6 +644,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             player.sendSystemMessage(Component.literal("Nest: " + describePos(this.nestPos, player)
                     + ", " + residents + " adult(s) living there, " + describeYoung(this.nestPos)
                     + ", stash " + countStash(this.level(), this.nestPos) + " items"));
+            EasyPlace place = EasyPlace.find(this.level(), this.nestPos);
+            player.sendSystemMessage(Component.literal("Easy place: " + place.describe() + ", quality " + place.score()));
         } else {
             player.sendSystemMessage(Component.literal("Nest: none (" + this.whyNoNest() + ")"));
         }
@@ -754,7 +756,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 + Math.round(Math.sqrt(player.distanceToSqr(Vec3.atCenterOf(pos)))) + " blocks away)";
     }
 
-    // Draws, for every nearby player holding a gohei: the nest (white column), birth nest (blue flames),
+    // Draws, for every nearby player holding a gohei: the nest (white column) and its easy place (orange sparks), birth nest (blue flames),
     // remembered Mr. Hunting Grounds (green sparkles), the waypoint map (blue dots and lines) and the route it is
     // following right now (red line from the Yukkuri onwards).
     private void traceParticles() {
@@ -780,6 +782,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             previous = next;
         }
         if (this.nestPos != null) {
+            for (BlockPos cell : EasyPlace.find(level, this.nestPos).cells()) { // the easy place around it
+                traceDot(level, viewers, ParticleTypes.WAX_ON, Vec3.atCenterOf(cell), budget);
+            }
             for (int i = 0; i < 12; i++) { // a tall beam you can spot from far away
                 traceDot(level, viewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.35 * i, 0), budget);
             }
@@ -1078,9 +1083,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 && this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
     }
 
-    // The best score a dirt burrow dug somewhere nearby would get, or -1 if there's nowhere to dig one.
-    // Same sites BuildNestGoal considers. A finished burrow also gets the opening bonus, so the score is
-    // comparable with NestQuality.bestScore of an existing nest.
+    // The best score a dirt burrow (2x1, 1x3, 2x2 or 3x3) dug somewhere nearby would get, or -1 if there's nowhere
+    // to dig one. Same sites BuildNestGoal considers; comparable with NestQuality.bestScore of an existing nest.
     private int bestBurrowScore() {
         Level level = this.level();
         BlockPos origin = this.blockPosition();
@@ -1093,15 +1097,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     || !this.isFarEnoughFromNatal(pos)) {
                 continue;
             }
-            for (Direction dir : Direction.Plane.HORIZONTAL) {
-                BlockPos first = pos.relative(dir);
-                BlockPos second = first.relative(dir);
-                if (!NestQuality.canDigBurrow(level, first, second)) {
-                    continue;
-                }
-                int score = NestQuality.score(level, second, dir.getOpposite(), true) + NestQuality.OPENING_BONUS;
-                if (score > best && this.isNestSpotFree(level, second)) {
-                    best = score;
+            List<NestQuality.Burrow> burrows = new ArrayList<>();
+            NestQuality.burrowsAt(level, pos, burrows);
+            for (NestQuality.Burrow burrow : burrows) {
+                if (burrow.score() > best && this.isNestSpotFree(level, burrow.nest())) {
+                    best = burrow.score();
                 }
             }
         }

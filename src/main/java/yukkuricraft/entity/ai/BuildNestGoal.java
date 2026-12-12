@@ -11,20 +11,27 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 import yukkuricraft.block.ModBlocks;
+import yukkuricraft.entity.EasyPlace;
 import yukkuricraft.entity.NestQuality;
 import yukkuricraft.entity.YukkuriEntity;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 // An adult Yukkuri with no nest first tries to settle (join a different-type Yukkuri's nest, or adopt a
 // free nest block or carpet). Only if that fails does it build one, at the best site it can find:
-//  - a spot that's already covered (a plank tunnel, a cave, an overhang): the nest block goes right there, or
-//  - a dirt hillside: it digs a 2-block burrow and puts the nest at the back.
-// Sites are ranked by NestQuality (walls, ceiling and floor; planks best, then built blocks, then natural
-// ones), so a plank tunnel beats a stone one, which beats a dirt burrow. Distance only breaks ties.
+//  - an easy place that's already covered (a plank tunnel, a small room, a cave nook): the nest block goes at the
+//    back of it, or
+//  - dirt: it digs a burrow (2x1, 1x3, 2x2 or 3x3, always with one entrance) into a hillside, or down into flat
+//    ground by a ramp, and puts the nest at the back. It leaves out any cell whose digging would open a second
+//    entrance (see NestQuality.burrowsAt), so the room can end up as an irregular shape.
+// Sites are ranked by their easy place's quality (see EasyPlace: walls, ceiling and floor; planks best, then built
+// blocks, then natural ones; slightly larger rooms a little better), so a plank tunnel beats a stone one, which beats
+// a dirt burrow. Distance only breaks ties.
 // A new nest is never closer than the minimum spacing to another Yukkuri's nest.
 // Without a nest, a Yukkuri weighs its options by score: if a dirt burrow it could dig would rate higher than
 // the best free nest it could adopt (a carpet under leaves, say), it digs; otherwise it adopts (see
@@ -36,7 +43,7 @@ public class BuildNestGoal extends Goal {
     private static final int SITES_TO_TEST = 16;            // best sites to test for spacing and reachability
     private static final double REACH_DISTANCE_SQR = 2.25;  // 1.5 blocks, squared
     private static final int DIG_INTERVAL = 20;             // ticks per block dug
-    private static final int TIME_LIMIT = 600;              // give up after 30 seconds
+    private static final int TIME_LIMIT = 900;              // give up after 45 seconds (a 3x3 burrow is 9 blocks)
     private static final int MIN_HUNGER = 10;               // too hungry to build before this
     private static final int FAILED_COOLDOWN = 600;         // wait this long after a failed attempt
 
@@ -197,6 +204,7 @@ public class BuildNestGoal extends Goal {
         Level level = mob.level();
         BlockPos origin = mob.blockPosition();
         List<Plan> sites = new ArrayList<>();
+        Set<BlockPos> ratedRooms = new HashSet<>(); // cells of covered rooms already rated, so each room counts once
 
         for (BlockPos pos : BlockPos.betweenClosed(
                 origin.offset(-SEARCH_RANGE, -SEARCH_HEIGHT, -SEARCH_RANGE),
@@ -213,26 +221,22 @@ public class BuildNestGoal extends Goal {
             BlockPos spot = pos.immutable();
 
             if (YukkuriEntity.isRoofed(level, spot)) {
-                // Already covered: rate it with the opening facing each way and keep the best
-                int best = -1;
-                for (Direction dir : Direction.Plane.HORIZONTAL) {
-                    best = Math.max(best, NestQuality.score(level, spot, dir, false));
+                // Already covered: rate the room it's in, and put the nest at the back of it
+                if (ratedRooms.contains(spot)) {
+                    continue;
                 }
-                if (best >= 0) {
-                    sites.add(new Plan(spot, List.of(), spot, spot, best, distance));
-                }
+                EasyPlace room = EasyPlace.find(level, spot);
+                ratedRooms.addAll(room.cells());
+                BlockPos back = room.deepestCell();
+                sites.add(new Plan(back, List.of(), back, back, room.score(), distance));
                 continue;
             }
 
             // Open to the sky: is there a dirt hillside next to this spot to dig a burrow into?
-            for (Direction dir : Direction.Plane.HORIZONTAL) {
-                BlockPos first = spot.relative(dir);
-                BlockPos second = first.relative(dir);
-                if (NestQuality.canDigBurrow(level, first, second)) {
-                    // The nest goes in `second`; its entrance is `first`, which faces back toward the spot
-                    int score = NestQuality.score(level, second, dir.getOpposite(), true);
-                    sites.add(new Plan(spot, List.of(first, second), second, first, score, distance));
-                }
+            List<NestQuality.Burrow> burrows = new ArrayList<>();
+            NestQuality.burrowsAt(level, spot, burrows);
+            for (NestQuality.Burrow burrow : burrows) {
+                sites.add(new Plan(spot, burrow.cells(), burrow.nest(), burrow.enter(), burrow.score(), distance));
             }
         }
 
