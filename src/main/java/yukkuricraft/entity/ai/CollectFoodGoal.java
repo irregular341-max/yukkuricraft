@@ -1,23 +1,23 @@
 package yukkuricraft.entity.ai;
 
-import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
 import yukkuricraft.entity.YukkuriEntity;
 
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
 // A well-fed adult with a nest picks up loose food lying around and carries it (in its "hand") to the nest.
 // StoreFoodGoal then puts it in the nest's stash. Food already in a stash is left alone.
+@SuppressWarnings("resource") // Level needs no closing
 public class CollectFoodGoal extends Goal {
     private static final double SEARCH_RANGE = 10.0;
     private static final double SEARCH_HEIGHT = 3.0;
     private static final double PICKUP_DISTANCE_SQR = 2.25; // 1.5 blocks, squared
-    private static final double MAX_NEST_DISTANCE = 24.0;   // don't wander further than this from the nest
     private static final int GIVE_UP_TICKS = 200;
 
     private final YukkuriEntity mob;
@@ -44,8 +44,6 @@ public class CollectFoodGoal extends Goal {
         if (!mob.wantsToStockUp() || mob.isCarryingFood() || mob.shouldStayHome()) {
             return false;
         }
-        BlockPos nest = mob.getNestPos();
-        Vec3 nestCenter = Vec3.atCenterOf(nest);
 
         List<ItemEntity> food = mob.level().getEntitiesOfClass(
                 ItemEntity.class,

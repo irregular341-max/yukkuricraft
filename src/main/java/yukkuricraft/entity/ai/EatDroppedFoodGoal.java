@@ -8,12 +8,14 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import yukkuricraft.entity.YukkuriEntity;
 
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
 // Finds edible items lying on the ground nearby, walks to one and eats a single item from it.
 // What counts as edible is decided by YukkuriEntity.canEat (any food, plus the yukkuri_edible tag).
 // The nest stash is separate: see EatStashGoal.
+@SuppressWarnings("resource") // Level needs no closing
 public class EatDroppedFoodGoal extends Goal {
     private static final double SEARCH_RANGE = 8.0;      // blocks sideways
     private static final double SEARCH_HEIGHT = 3.0;     // blocks up and down

@@ -14,6 +14,7 @@ import java.util.EnumSet;
 // A hungry Yukkuri goes to its home nest and eats from the nest's stash, if there's something there it's
 // allowed to eat (see YukkuriEntity.canEatStashItem: babies eat anything; adults only when starving,
 // pregnant or just given birth, and they leave the sweets unless they're starving).
+@SuppressWarnings("resource") // Level needs no closing
 public class EatStashGoal extends Goal {
     private static final double EAT_DISTANCE_SQR = 2.25;    // 1.5 blocks, squared
     private static final double MAX_TRIP_SQR = 32.0 * 32.0; // won't set off from further away than this
@@ -66,6 +67,9 @@ public class EatStashGoal extends Goal {
     public void tick() {
         ticks++;
         BlockPos home = mob.getHomePos();
+        if (home == null) {
+            return; // lost its home: canContinueToUse ends the goal
+        }
         Vec3 center = Vec3.atCenterOf(home);
         mob.getLookControl().setLookAt(center.x, center.y, center.z);
 
