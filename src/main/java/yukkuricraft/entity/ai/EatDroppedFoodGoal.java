@@ -15,6 +15,8 @@ import java.util.List;
 // Finds edible items lying on the ground nearby and walks to one. Near home (or when starving) it eats a single item;
 // farther from its nest it picks the food up instead, to carry home and munch-munch there.
 // What counts as edible is decided by YukkuriEntity.canEat (any food, plus the yukkuri_edible tag).
+// Sweets are checked in the same sweep but they aren't food, they are a craving ("sweet-sweet"): a sweet is wanted
+// even when full, goes first when there are both, and is always eaten on the spot, never carried home.
 // The nest stash is separate: see EatStashGoal.
 @SuppressWarnings("resource") // Level needs no closing
 public class EatDroppedFoodGoal extends Goal {
@@ -45,30 +47,42 @@ public class EatDroppedFoodGoal extends Goal {
         }
         cooldown = 20;
 
-        if (!mob.isHungry() || mob.isRainyWeather()) {
+        if (mob.isRainyWeather()) {
             return false;
         }
-        if (mob.isCarryingFood() && mob.prefersMunchAtHome()) {
-            return false; // already has food to take home: StoreFoodGoal goes first
-        }
+        // Food only counts when hungry, and not when it already has some to take home (StoreFoodGoal goes first);
+        // sweets always count
+        boolean wantsFood = mob.isHungry() && !(mob.isCarryingFood() && mob.prefersMunchAtHome());
 
         // hasPickUpDelay: wait until a thrown item has landed instead of chasing it through the air
         List<ItemEntity> food = mob.level().getEntitiesOfClass(
                 ItemEntity.class,
                 mob.getBoundingBox().inflate(SEARCH_RANGE, SEARCH_HEIGHT, SEARCH_RANGE),
-                item -> item.isAlive() && !item.hasPickUpDelay() && mob.canEat(item.getItem())
+                item -> item.isAlive() && !item.hasPickUpDelay()
+                        && (mob.isSweet(item.getItem()) || (wantsFood && mob.canEat(item.getItem())))
                         && mob.isWithinLeash(item.blockPosition()));
 
         if (food.isEmpty()) {
             return false;
         }
-        this.target = mob.nearestReachable(food, 1);
+        // Sweets first, then whatever else is closest
+        List<ItemEntity> sweets = food.stream().filter(item -> mob.isSweet(item.getItem())).toList();
+        this.target = sweets.isEmpty() ? null : mob.nearestReachable(sweets, 1);
+        if (this.target == null) {
+            this.target = mob.nearestReachable(food, 1);
+        }
         return this.target != null;
     }
 
     @Override
     public boolean canContinueToUse() {
-        return target != null && target.isAlive() && mob.isHungry() && !mob.isRainyWeather() && chaseTicks < GIVE_UP_TICKS;
+        return target != null && target.isAlive() && !mob.isRainyWeather() && chaseTicks < GIVE_UP_TICKS
+                && (mob.isHungry() || mob.isSweet(target.getItem()));
+    }
+
+    // Is it going after a sweet right now? (the gohei shows that as "Sweet-sweet")
+    public boolean isAfterSweets() {
+        return target != null && mob.isSweet(target.getItem());
     }
 
     @Override
@@ -105,7 +119,7 @@ public class EatDroppedFoodGoal extends Goal {
         ItemStack stack = target.getItem();
 
         // Away from home and not starving: pick it up and carry it home to munch-munch there (see StoreFoodGoal)
-        if (mob.prefersMunchAtHome()) {
+        if (mob.prefersMunchAtHome() && !mob.isSweet(stack)) { // sweets are never carried, they are eaten right away
             int amount = Math.min(stack.getCount(), mob.getCarryLimit());
             if (mob.tryCarry(stack.copyWithCount(amount))) {
                 mob.rememberFood(target.blockPosition());

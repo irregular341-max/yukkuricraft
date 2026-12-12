@@ -12,7 +12,7 @@ import yukkuricraft.entity.YukkuriEntity;
 import java.util.EnumSet;
 
 // A hungry Yukkuri goes to its home nest and eats from the nest's stash, if there's something there it's
-// allowed to eat (see YukkuriEntity.canEatStashItem: babies eat anything; adults only when starving,
+// allowed to eat (see YukkuriEntity.canEatStashItem: babies eat anything; adults at night, when starving,
 // pregnant or just given birth, and they leave the sweets unless they're starving).
 @SuppressWarnings("resource") // Level needs no closing
 public class EatStashGoal extends Goal {

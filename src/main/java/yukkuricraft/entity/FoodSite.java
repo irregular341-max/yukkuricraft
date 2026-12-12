@@ -12,6 +12,7 @@ public final class FoodSite {
     public int fails;
     public long lastVisit;     // game time of the last trip here
     public long depletedUntil; // after coming up empty, it's left alone until this game time
+    public long unreachableUntil; // a trip couldn't get there: it isn't tried again until this game time (says nothing about food)
     public int known;          // the biggest pile of one kind of food it saw here (see Abundance)
     public long surveyed;      // game time it last counted the food here, 0 if it never has
 
@@ -25,6 +26,7 @@ public final class FoodSite {
         copy.fails = this.fails;
         copy.lastVisit = this.lastVisit;
         copy.depletedUntil = this.depletedUntil;
+        copy.unreachableUntil = this.unreachableUntil;
         copy.known = this.known;
         copy.surveyed = this.surveyed;
         return copy;
@@ -65,6 +67,7 @@ public final class FoodSite {
         tag.putInt("Fails", this.fails);
         tag.putLong("Visit", this.lastVisit);
         tag.putLong("Depleted", this.depletedUntil);
+        tag.putLong("Unreachable", this.unreachableUntil);
         tag.putInt("Known", this.known);
         tag.putLong("Surveyed", this.surveyed);
         return tag;
@@ -76,6 +79,7 @@ public final class FoodSite {
         site.fails = tag.getInt("Fails");
         site.lastVisit = tag.getLong("Visit");
         site.depletedUntil = tag.getLong("Depleted");
+        site.unreachableUntil = tag.getLong("Unreachable");
         site.known = tag.getInt("Known");
         site.surveyed = tag.getLong("Surveyed");
         return site;

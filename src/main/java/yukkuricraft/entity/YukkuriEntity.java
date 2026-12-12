@@ -145,8 +145,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Items a Yukkuri will eat besides anything with food properties: edit data/yukkuricraft/tags/item/yukkuri_edible.json
     public static final TagKey<Item> EDIBLE = TagKey.create(Registries.ITEM,
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_edible"));
-    // Treats (sweet berries, cake, cookies, sugar...): adults leave these in the stash for the little ones
-    // unless they're starving. The list is data/yukkuricraft/tags/item/yukkuri_sweets.json.
+    // Treats (sweet berries, cake, cookies, sugar...): adults eat these whenever they can, even when full, and parents
+    // feed them to the little ones first. The list is data/yukkuricraft/tags/item/yukkuri_sweets.json.
     public static final TagKey<Item> SWEETS = TagKey.create(Registries.ITEM,
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_sweets"));
 
@@ -189,7 +189,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Babies eat from it. Adults only do when nearly starving, pregnant or just given birth.
     public static final int CARRY_LIMIT = 8;            // most items carried in one trip
     private static final double MUNCH_HOME_DISTANCE_SQR = 64.0; // farther than 8 blocks from the nest: carry food home
-    private static final int STOCK_UP_HUNGER = 14;      // adults only collect food once they're this full
+    private static final long NO_FOOD_STASH_TICKS = 3600;   // hungry and this long without finding anything to eat: it goes to the stash (3 minutes)
     private static final int PERIODIC_FEED_HUNGER = 10;   // a lone parent comes back to feed once a baby is this hungry
     private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
     private static final int STARVING_HUNGER = 4;       // adults may eat from the stash at or below this
@@ -245,13 +245,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double SITE_MERGE_RADIUS_SQR = 36.0; // finds within 6 blocks count as the same place
     private static final double TRIP_MIN_DISTANCE = 10.0;   // nearer than this, the normal food goals handle it
     private static final int TRIP_HUNGER = 10;              // at or below this, a hungry adult sets off for food
-    private static final int TRIP_STASH_THRESHOLD = 24;     // a full adult keeps fetching food until the stash holds this much
     private static final long SITE_BLOCKED_REST_TICKS = 1200;   // rest after a trip that couldn't get there (1 minute)
     private static final int SITE_LOOK_RANGE = 8;               // how far from a hunting ground it checks for food
     private static final int SITE_LOOK_HEIGHT = 3;
     private static final long SOME_RETURN_WAIT_TICKS = 12000;    // a ground with only a little left is left to grow back for half a day
     private static final double LOTS_SCORE_BONUS = 3.0;          // grounds with lots of food are favoured...
     private static final double LOTS_AND_LOTS_SCORE_BONUS = 6.0; // ...and ones with lots and lots even more
+    private static final int EAT_CARRIED_INTERVAL = 20;         // a hungry Yukkuri checks its hands this often
     private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
     private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
     private static final int MAX_GROUNDS_SHOWN = 5;             // the gohei lists this many hunting grounds
@@ -545,7 +545,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(3, new GoToNestGoal(this, 1.0));
         this.goalSelector.addGoal(3, new GoHomeGoal(this, 1.0));
         this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
-        this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1));
+        this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1)); // food, and sweets (even when full)
         this.goalSelector.addGoal(4, new EatStashGoal(this, 1.0));
         this.goalSelector.addGoal(5, new EatBlocksGoal(this, 1.0, false));
         this.goalSelector.addGoal(5, new StoreFoodGoal(this, 1.0));
@@ -610,6 +610,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 if (this.tickCount % TRACE_INTERVAL == 0) {
                     this.traceParticles();
                 }
+            }
+            if (this.tickCount % EAT_CARRIED_INTERVAL == 0) {
+                this.eatCarriedIfHungry();
             }
             if (this.tickCount % NEST_CHECK_INTERVAL == 0) {
                 this.validateNest();
@@ -714,7 +717,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             int residents = getNestOccupants(this.level(), this.nestPos).size();
             player.sendSystemMessage(Component.literal("Nest: " + describePos(this.nestPos, player)
                     + ", " + residents + " adult(s) living there, " + describeYoung(this.level(), this.nestPos)
-                    + ", stash " + countStash(this.level(), this.nestPos) + " items"));
+                    + ", stash " + countStash(this.level(), this.nestPos) + " items (munch-munch for "
+                    + stashFoodPoints(this.level(), this.nestPos) + " of the " + dailyFoodNeed(this.level(), this.nestPos)
+                    + " it needs for a day)"));
             EasyPlace place = EasyPlace.find(this.level(), this.nestPos);
             player.sendSystemMessage(Component.literal("Easy place: " + place.describe() + ", quality " + place.score()));
             player.sendSystemMessage(Component.literal("Litters at this nest: " + countLitters(this.level(), this.nestPos)
@@ -755,8 +760,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             String amount = site.isSurveyed() ? site.abundance().label() : "not sure how much";
             boolean resting = now < site.depletedUntil || (site.isSurveyed()
                     && site.abundance().ordinal() <= Abundance.SOME.ordinal() && now - site.surveyed < SOME_RETURN_WAIT_TICKS);
+            String note = now < site.unreachableUntil ? " (couldn't get there last time, will try again soon)"
+                    : resting ? " (waiting for it to sprout up, easy!)" : "";
             player.sendSystemMessage(Component.literal("  Mr. Hunting Ground " + describePos(site.pos, player) + ": "
-                    + amount + (resting ? " (waiting for it to grow back)" : "")));
+                    + amount + note));
         }
         player.sendSystemMessage(Component.literal(this.traceTicks > 0
                 ? "Showing its paths while you hold the gohei (use again to hide)"
@@ -797,7 +804,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (wrapped.isRunning()) {
                 Class<?> type = wrapped.getGoal().getClass();
                 String name = type.getSimpleName().isEmpty() ? type.getSuperclass().getSimpleName() : type.getSimpleName();
-                names.add(name.replace("Goal", "").replaceFirst("^Eat", "Munch-munch "));
+                names.add(wrapped.getGoal() instanceof EatDroppedFoodGoal eating && eating.isAfterSweets()
+                        ? "Sweet-sweet"
+                        : name.replace("Goal", "").replaceFirst("^Eat", "Munch-munch "));
             }
         }
         return names.isEmpty() ? "idle" : String.join(", ", names);
@@ -958,7 +967,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             return "heading for a Mr. Hunting Ground";
         }
         String why = this.foodSites.isEmpty() ? "no Mr. Hunting Grounds known"
-                : "its Mr. Hunting Grounds are resting (empty, or only a little left to grow back)";
+                : "waiting for its Mr. Hunting Grounds to sprout up, easy! (they are empty, or nearly)";
         if (!this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) {
             return why + ", and it won't explore with mobGriefing off";
         }
@@ -1169,6 +1178,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     public boolean canEat(ItemStack stack) {
         return this.isHungry() && hungerValue(stack) > 0;
+    }
+
+    // Sweets aren't food to a Yukkuri, they are a craving: eaten any time, even when full (see EatDroppedFoodGoal)
+    public boolean isSweet(ItemStack stack) {
+        return stack.is(SWEETS) && hungerValue(stack) > 0;
     }
 
     // Hunger points from a block: crops give 2, other edible plants 1, anything else 0
@@ -1462,55 +1476,61 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return !this.getMainHandItem().isEmpty();
     }
 
-    // Adults may eat the stash only when nearly starving, or while pregnant or just after giving birth.
-    // Babies may only once both parents are dead; until then they have to be fed.
+    // Adults may eat the stash when it is night (the end-of-day munch-munch the stockpile is sized for), when it is
+    // raining and they are stuck at home, when they are hungry and haven't been able to find anything to eat all day,
+    // when nearly starving, or while pregnant or just after giving birth. Babies may only once both parents are
+    // dead; until then they have to be fed.
     public boolean canEatStash() {
         if (this.isBaby()) {
             return this.orphaned; // otherwise a parent feeds it (see FeedYoungGoal)
         }
-        return this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
+        return this.isNightTime() || this.isRainyWeather() || this.foodSearchFailed()
+                || this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
     }
 
-    // May this Yukkuri eat this particular item from the stash? Orphaned babies eat anything. An adult who is starving
-    // eats anything. A pregnant or new-mother adult eats the stash too, but leaves the sweets for the little ones.
+    // Hungry, and it hasn't found a thing to eat for a good while: time to give up looking and use the stash
+    private boolean foodSearchFailed() {
+        return this.hunger <= TRIP_HUNGER && this.tickCount - this.lastFoodEventTick > NO_FOOD_STASH_TICKS;
+    }
+
+    // May this Yukkuri eat this particular item from the stash? Orphaned babies eat anything. Adults eat sweets whenever
+    // they can (even when full), and anything else when canEatStash allows it.
     public boolean canEatStashItem(ItemStack stack) {
         if (this.isBaby()) {
             return this.orphaned;
         }
-        if (this.hunger <= STARVING_HUNGER) {
-            return true;
-        }
-        return this.canEatStash() && !stack.is(SWEETS);
+        return stack.is(SWEETS) || this.hunger <= STARVING_HUNGER || this.canEatStash();
     }
 
     // Is there anything in the stash at this nest that this Yukkuri is allowed (and hungry enough) to eat?
     public boolean hasEatableStash(BlockPos nest) {
         return this.level() instanceof ServerLevel level
-                && NestStash.get(level).hasEatable(nest, s -> this.canEat(s) && this.canEatStashItem(s));
+                && NestStash.get(level).hasEatable(nest, s -> (this.canEat(s) || this.isSweet(s)) && this.canEatStashItem(s));
     }
 
-    // Eats one item from the stash at this nest, leaving sweets for last. Returns what it ate (empty if nothing).
+    // Eats one item from the stash at this nest: an adult takes sweets first, a baby leaves them for last. Returns what it ate (empty if nothing).
     public ItemStack eatFromStash(BlockPos nest) {
         if (!(this.level() instanceof ServerLevel level)) {
             return ItemStack.EMPTY;
         }
         ItemStack food = NestStash.get(level).takeOne(nest,
-                s -> this.canEat(s) && this.canEatStashItem(s), s -> !s.is(SWEETS));
+                s -> (this.canEat(s) || this.isSweet(s)) && this.canEatStashItem(s),
+                s -> this.isBaby() ? !s.is(SWEETS) : s.is(SWEETS)); // adults go for the sweets first
         if (!food.isEmpty()) {
             this.eat(food);
         }
         return food;
     }
 
-    // Home from a hunt: an adult eats what it brought back first, before it adds to the stash. It leaves the
-    // sweets for the stash unless it's starving, and stops once it's full enough.
+    // Home from a hunt: an adult eats what it brought back first, before it adds to the stash. It eats
+    // sweets whenever it can, other food until it's full enough, and stashes what's left.
     private void eatFromHaul() {
         if (this.isBaby()) {
             return;
         }
         ItemStack carried = this.getMainHandItem();
-        while (!carried.isEmpty() && this.hunger < HAUL_EAT_HUNGER && hungerValue(carried) > 0
-                && (!carried.is(SWEETS) || this.hunger <= STARVING_HUNGER)) {
+        while (!carried.isEmpty() && hungerValue(carried) > 0
+                && (carried.is(SWEETS) || this.hunger < HAUL_EAT_HUNGER)) { // sweets: whenever it can, even when full
             this.eat(carried);
             carried.shrink(1);
         }
@@ -1528,17 +1548,65 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 && this.distanceToSqr(Vec3.atCenterOf(this.nestPos)) > MUNCH_HOME_DISTANCE_SQR;
     }
 
-    // Well-fed adults with a nest collect food for it, until the stash is full
+    // Well-fed adults with a nest collect food for it, but only just enough: what the household will munch-munch by the
+    // end of the day (see dailyFoodNeed). Once the stash holds that much they stop.
     public boolean wantsToStockUp() {
         return !this.isBaby()
                 && this.nestPos != null
-                && this.hunger >= STOCK_UP_HUNGER
-                && countStash(this.level(), this.nestPos) < STASH_CAPACITY;
+                && this.hunger > STARVING_HUNGER // a starving one eats, it doesn't stock up
+                && this.stashNeedsFood();
+    }
+
+    // Is the stash short of what the household needs for the day (and not physically full)?
+    private boolean stashNeedsFood() {
+        return this.nestPos != null
+                && countStash(this.level(), this.nestPos) < STASH_CAPACITY
+                && stashFoodPoints(this.level(), this.nestPos) < dailyFoodNeed(this.level(), this.nestPos);
+    }
+
+    // How much hunger the food in the stash would fill
+    public static int stashFoodPoints(Level level, BlockPos nest) {
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return 0;
+        }
+        int points = 0;
+        for (ItemStack stack : NestStash.get(serverLevel).snapshot(nest)) {
+            points += hungerValue(stack) * stack.getCount();
+        }
+        return points;
+    }
+
+    // How much hunger the household at this nest loses in a day, i.e. what it must munch-munch by the end of it:
+    // each adult a third of a bar (a pregnant one twice that), each little one a whole bar.
+    public static int dailyFoodNeed(Level level, BlockPos nest) {
+        int need = 0;
+        for (YukkuriEntity adult : getNestOccupants(level, nest)) {
+            if (!adult.isBaby()) {
+                int perDay = (int) Math.ceil(24000.0 / ADULT_HUNGER_DECAY_TICKS);
+                need += adult.pregnant ? perDay * PREGNANT_HUNGER_FACTOR : perDay;
+            }
+        }
+        need += livingYoung(level, nest).size() * (24000 / BABY_HUNGER_DECAY_TICKS);
+        return need;
     }
 
     // How many items are in the stash at this nest (it's kept with the world, see NestStash)
     public static int countStash(Level level, BlockPos nest) {
         return level instanceof ServerLevel serverLevel ? NestStash.get(serverLevel).count(nest) : 0;
+    }
+
+    // Eating comes before stockpiling: a Yukkuri that is getting hungry munch-munches what it is carrying, a bit at
+    // a time, instead of holding it for the stash
+    private void eatCarriedIfHungry() {
+        ItemStack carried = this.getMainHandItem();
+        if (this.isBaby() || carried.isEmpty() || this.hunger > TRIP_HUNGER || hungerValue(carried) <= 0) {
+            return;
+        }
+        this.eat(carried);
+        carried.shrink(1);
+        if (carried.isEmpty()) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        }
     }
 
     // Puts the carried food into the nest's stash. Anything that doesn't fit is dropped at the nest.
@@ -1645,19 +1713,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     @SuppressWarnings("unused") // for the gohei and other displays
     public boolean isPregnant() {
         return this.pregnant;
-    }
-
-    // Does anyone sharing this Yukkuri's nest expect babies? Then the parents stock the stash up higher.
-    private boolean nestHasPregnantResident() {
-        if (this.nestPos == null) {
-            return false;
-        }
-        for (YukkuriEntity other : getNestOccupants(this.level(), this.nestPos)) {
-            if (other.pregnant) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // Runs every tick on the server. The pregnancy only advances while the mother is fed well enough;
@@ -1920,6 +1975,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 if (other.surveyed > mine.surveyed) {
                     mine.known = other.known;
                     mine.surveyed = other.surveyed;
+                    if (other.known > 0) {
+                        mine.depletedUntil = 0; // they saw food there more recently than it came up empty
+                        mine.fails = 0;
+                    }
                 }
             }
         }
@@ -1951,9 +2010,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.hunger <= TRIP_HUNGER) {
             return true;
         }
-        int stashTarget = this.nestHasPregnantResident() ? STASH_CAPACITY : TRIP_STASH_THRESHOLD;
-        return this.hunger >= STOCK_UP_HUNGER
-                && countStash(this.level(), this.nestPos) < stashTarget;
+        return this.hunger > STARVING_HUNGER && this.stashNeedsFood();
     }
 
     // Wants food and remembers somewhere it might be: set off for it (see RevisitFoodGoal)
@@ -1981,6 +2038,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
             if (now < site.depletedUntil) {
                 continue; // it came up empty recently: leave it alone for a while
+            }
+            if (now < site.unreachableUntil) {
+                continue; // the last trip couldn't get there: give it a little while
             }
             Abundance abundance = site.abundance();
             if (site.isSurveyed() && abundance.ordinal() <= Abundance.SOME.ordinal()
@@ -2020,7 +2080,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public void noteTripBlocked(FoodSite site) {
         long now = this.level().getGameTime();
         site.lastVisit = now;
-        site.depletedUntil = Math.max(site.depletedUntil, now + SITE_BLOCKED_REST_TICKS);
+        site.unreachableUntil = Math.max(site.unreachableUntil, now + SITE_BLOCKED_REST_TICKS);
     }
 
     // Free to go along on a partner's trip: an adult at its nest with no litter to look after (no babies, not
@@ -2028,8 +2088,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private boolean isFreeToJoinTrip() {
         return !this.isBaby() && this.nestPos != null && !this.pregnant && this.postpartumTicks <= 0
                 && !this.shouldStayHome() && countLitters(this.level(), this.nestPos) == 0
-                && (this.hunger >= STOCK_UP_HUNGER || this.hunger <= TRIP_HUNGER)
-                && countStash(this.level(), this.nestPos) < STASH_CAPACITY;
+                && this.hunger > STARVING_HUNGER
+                && this.stashNeedsFood();
     }
 
     // Heading for a hunting ground with lots and lots of food: tells its partner, if it has one at the nest and
@@ -2097,6 +2157,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             biggest = Math.max(biggest, count);
         }
         site.seen(biggest, level.getGameTime());
+        if (biggest > 0) {
+            site.depletedUntil = 0; // there is food here after all, so it isn't resting any more
+            site.fails = 0;
+        }
         return site.abundance();
     }
 
