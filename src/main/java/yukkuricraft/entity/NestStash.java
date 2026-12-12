@@ -13,6 +13,8 @@ import net.minecraft.world.level.saveddata.SavedData;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.function.Predicate;
 
@@ -28,6 +30,9 @@ public class NestStash extends SavedData {
     public static final int MAX_STACK = 32;  // most items in one slot (less for items that stack lower)
 
     private final Map<Long, List<ItemStack>> stashes = new HashMap<>();
+    // Nests someone has lived at, and for how many loaded ticks nobody has since (see NestUpkeep)
+    private final Map<Long, Integer> idle = new HashMap<>();
+    private final Set<Long> visited = new HashSet<>(); // lived in since the last sweep (not saved)
 
     public static NestStash get(ServerLevel level) {
         return level.getDataStorage().computeIfAbsent(
@@ -39,6 +44,46 @@ public class NestStash extends SavedData {
     public int count(BlockPos nest) {
         List<ItemStack> list = stashes.get(nest.asLong());
         return list == null ? 0 : total(list);
+    }
+
+    // ---- Nests going empty ----
+
+    // Someone lives at this nest (or was born there): start keeping an eye on it and note it's not empty
+    public void markInhabited(BlockPos nest) {
+        long key = nest.asLong();
+        visited.add(key);
+        if (!idle.containsKey(key)) {
+            idle.put(key, 0);
+            setDirty();
+        }
+    }
+
+    public List<BlockPos> trackedNests() {
+        List<BlockPos> found = new ArrayList<>();
+        for (long key : idle.keySet()) {
+            found.add(BlockPos.of(key));
+        }
+        return found;
+    }
+
+    // One sweep went by: how long has nobody lived here? Anyone seen since the last sweep resets it to 0.
+    public int addIdle(BlockPos nest, int ticks) {
+        long key = nest.asLong();
+        int total = visited.remove(key) ? 0 : idle.getOrDefault(key, 0) + ticks;
+        idle.put(key, total);
+        setDirty();
+        return total;
+    }
+
+    public void resetIdle(BlockPos nest) {
+        idle.put(nest.asLong(), 0);
+        setDirty();
+    }
+
+    public void untrack(BlockPos nest) {
+        idle.remove(nest.asLong());
+        visited.remove(nest.asLong());
+        setDirty();
     }
 
     // Every nest that has something stashed
@@ -211,6 +256,14 @@ public class NestStash extends SavedData {
             nests.add(nestTag);
         }
         tag.put("Nests", nests);
+        ListTag idleList = new ListTag();
+        for (Map.Entry<Long, Integer> entry : idle.entrySet()) {
+            CompoundTag idleTag = new CompoundTag();
+            idleTag.putLong("Pos", entry.getKey());
+            idleTag.putInt("Ticks", entry.getValue());
+            idleList.add(idleTag);
+        }
+        tag.put("Idle", idleList);
         return tag;
     }
 
@@ -227,6 +280,11 @@ public class NestStash extends SavedData {
             if (!list.isEmpty()) {
                 data.stashes.put(nestTag.getLong("Pos"), list);
             }
+        }
+        ListTag idleList = tag.getList("Idle", Tag.TAG_COMPOUND);
+        for (int i = 0; i < idleList.size(); i++) {
+            CompoundTag idleTag = idleList.getCompound(i);
+            data.idle.put(idleTag.getLong("Pos"), idleTag.getInt("Ticks"));
         }
         return data;
     }

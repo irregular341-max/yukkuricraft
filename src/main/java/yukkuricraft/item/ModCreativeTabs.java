@@ -27,6 +27,7 @@ public class ModCreativeTabs {
                         output.accept(ModItems.REIMU_BOW);
                         output.accept(ModItems.GOHEI);
                         output.accept(ModItems.GRASS_DANGO);
+                        output.accept(ModItems.BEAN_PASTE);
                     })
                     .build());
 

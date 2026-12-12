@@ -43,6 +43,11 @@ public class ModItems {
             new Item(new Item.Properties().food(
                     new FoodProperties.Builder().nutrition(3).saturationModifier(0.4f).build())));
 
+    // What Reimu and Marisa Yukkuri are filled with: they drop it when they die. See YukkuriType for who drops what.
+    public static final Item BEAN_PASTE = register("bean_paste",
+            new Item(new Item.Properties().food(
+                    new FoodProperties.Builder().nutrition(4).saturationModifier(0.3f).build())));
+
     private static Item register(String name, Item item) {
         return Registry.register(BuiltInRegistries.ITEM,
                 ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, name), item);
@@ -66,7 +71,10 @@ public class ModItems {
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS)
                 .register(entries -> entries.accept(YUKKURI_NEST));
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FOOD_AND_DRINKS)
-                .register(entries -> entries.accept(GRASS_DANGO));
+                .register(entries -> {
+                    entries.accept(GRASS_DANGO);
+                    entries.accept(BEAN_PASTE);
+                });
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.SPAWN_EGGS)
                 .register(entries -> entries.accept(YUKKURI_SPAWN_EGG));
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.TOOLS_AND_UTILITIES)

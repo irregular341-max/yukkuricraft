@@ -24,6 +24,7 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.MobSpawnType;
@@ -142,6 +143,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // unless they're starving. The list is data/yukkuricraft/tags/item/yukkuri_sweets.json.
     public static final TagKey<Item> SWEETS = TagKey.create(Registries.ITEM,
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_sweets"));
+
+    // Items a Yukkuri never eats even though they're food (bean paste is what Yukkuri are made of):
+    // data/yukkuricraft/tags/item/yukkuri_inedible.json
+    public static final TagKey<Item> INEDIBLE = TagKey.create(Registries.ITEM,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_inedible"));
 
     // Blocks a Yukkuri will break and eat (crops are always included): data/yukkuricraft/tags/block/yukkuri_edible_blocks.json
     public static final TagKey<Block> EDIBLE_BLOCKS = TagKey.create(Registries.BLOCK,
@@ -449,6 +455,15 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return data;
     }
 
+    // What it leaves behind when it dies depends on its type (see YukkuriType.rollDrops)
+    @Override
+    protected void dropCustomDeathLoot(ServerLevel level, DamageSource damageSource, boolean recentlyHit) {
+        super.dropCustomDeathLoot(level, damageSource, recentlyHit);
+        for (ItemStack drop : this.getYukkuriType().rollDrops(this.random)) {
+            this.spawnAtLocation(drop);
+        }
+    }
+
     public static AttributeSupplier.Builder createAttributes() {
         return Mob.createMobAttributes()
                 .add(Attributes.MAX_HEALTH, 8.0)
@@ -737,6 +752,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return count;
     }
 
+    // Does anyone (an adult, or a baby born there) still live at this nest?
+    public static boolean isInhabited(Level level, BlockPos nest) {
+        return !getNestOccupants(level, nest).isEmpty() || !livingYoung(level, nest).isEmpty();
+    }
+
     // A nest raises at most MAX_LITTERS litters at once. True if this Yukkuri's nest has room for another.
     private boolean nestHasRoomForLitter() {
         return this.nestPos == null || countLitters(this.level(), this.nestPos) < MAX_LITTERS;
@@ -939,6 +959,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // How many hunger points an item restores: food uses its nutrition, tagged plants give 1, anything else 0
     public static int hungerValue(ItemStack stack) {
+        if (stack.is(INEDIBLE)) {
+            return 0;
+        }
         FoodProperties food = stack.get(DataComponents.FOOD);
         if (food != null) {
             return Math.max(1, food.nutrition());
@@ -1196,6 +1219,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // same type ended up in one nest, and look for a nest if there isn't one yet
     private void validateNest() {
         Level level = this.level();
+        BlockPos home = this.isBaby() ? this.homeNestPos : this.nestPos;
+        if (home != null && level instanceof ServerLevel serverLevel) {
+            NestStash.get(serverLevel).markInhabited(home); // tells NestUpkeep someone still lives there
+        }
         if (this.nestPos == null) {
             if (!this.isBaby()) {
                 this.trySettle();
