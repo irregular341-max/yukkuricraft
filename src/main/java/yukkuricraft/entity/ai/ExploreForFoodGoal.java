@@ -2,7 +2,6 @@ package yukkuricraft.entity.ai;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.goal.Goal;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 import yukkuricraft.entity.YukkuriEntity;
@@ -16,6 +15,7 @@ import java.util.EnumSet;
 //
 // Low priority, so finding food always interrupts it: the usual food goals take over, and whatever it finds
 // is remembered as a food site for next time.
+@SuppressWarnings("resource") // Level needs no closing
 public class ExploreForFoodGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
     private static final boolean DEBUG = false;
@@ -40,6 +40,7 @@ public class ExploreForFoodGoal extends Goal {
     private int stuckTimer;
     private int noRouteCount;
     private int lingerTicks;
+    private int arrivedTick;
     private double bestDistance;
     private boolean done;
 
@@ -47,10 +48,6 @@ public class ExploreForFoodGoal extends Goal {
         this.mob = mob;
         this.speed = speed;
         this.setFlags(EnumSet.of(Goal.Flag.MOVE));
-    }
-
-    private boolean canGrief() {
-        return mob.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
     }
 
     @Override
@@ -66,7 +63,7 @@ public class ExploreForFoodGoal extends Goal {
         }
         cooldown = 40 + mob.getRandom().nextInt(40);
 
-        if (!mob.wantsToExplore() || !canGrief()) {
+        if (!mob.wantsToExplore() || !mob.canGrief()) {
             return false;
         }
         BlockPos cell = mob.pickExploreTarget();
@@ -80,7 +77,7 @@ public class ExploreForFoodGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        return !done && target != null && totalTicks < TIME_LIMIT && canGrief() && mob.needsFood();
+        return !done && target != null && totalTicks < TIME_LIMIT && mob.canGrief() && mob.needsFood();
     }
 
     @Override
@@ -112,6 +109,9 @@ public class ExploreForFoodGoal extends Goal {
         if (phase == Phase.LOOK) {
             mob.getNavigation().stop();
             if (++lingerTicks >= LINGER_TICKS) {
+                if (mob.getLastFoodEventTick() < arrivedTick) {
+                    mob.markAreaBarren(target); // looked around and found nothing: a strike against this area
+                }
                 done = true; // searched: the next area is picked from here
             }
             return;
@@ -120,6 +120,7 @@ public class ExploreForFoodGoal extends Goal {
         double distanceSqr = mob.distanceToSqr(spot);
         if (distanceSqr <= ARRIVE_DISTANCE_SQR) {
             mob.markAreaExplored(target);
+            arrivedTick = mob.tickCount;
             phase = Phase.LOOK;
             lingerTicks = 0;
             mob.getNavigation().stop();

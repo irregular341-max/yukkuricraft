@@ -6,7 +6,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.ai.goal.Goal;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
@@ -72,10 +71,6 @@ public class BuildNestGoal extends Goal {
         this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
     }
 
-    private boolean canGrief() {
-        return mob.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
-    }
-
     @Override
     public boolean canUse() {
         if (cooldown > 0) {
@@ -91,7 +86,7 @@ public class BuildNestGoal extends Goal {
         if (mob.trySettle()) {
             return false;
         }
-        if (mob.getHunger() < MIN_HUNGER || !canGrief()) {
+        if (mob.getHunger() < MIN_HUNGER || !mob.canGrief()) {
             return false;
         }
         this.plan = findPlan();
@@ -105,7 +100,7 @@ public class BuildNestGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        return !done && plan != null && totalTicks < TIME_LIMIT && canGrief()
+        return !done && plan != null && totalTicks < TIME_LIMIT && mob.canGrief()
                 && !mob.hasNest() && !mob.shouldStayHome();
     }
 

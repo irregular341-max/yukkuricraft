@@ -2,7 +2,6 @@ package yukkuricraft.entity.ai;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.goal.Goal;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
@@ -18,6 +17,7 @@ import java.util.EnumSet;
 //  - otherwise in a roughly steady direction, in hops of a few dozen blocks.
 // Between hops it waits a while so the settle and nest-building goals can look around. If nothing turns up
 // it hops again, further on.
+@SuppressWarnings("resource") // Level needs no closing
 public class DisperseGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
     private static final boolean DEBUG = false;
@@ -50,10 +50,6 @@ public class DisperseGoal extends Goal {
         this.setFlags(EnumSet.of(Goal.Flag.MOVE));
     }
 
-    private boolean canGrief() {
-        return mob.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
-    }
-
     @Override
     public boolean requiresUpdateEveryTick() {
         return true;
@@ -61,17 +57,17 @@ public class DisperseGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (!mob.isDispersing()) {
+        BlockPos natal = mob.getNatalNestPos();
+        if (!mob.isDispersing() || natal == null) {
             return false;
         }
-        BlockPos natal = mob.getNatalNestPos();
         double dispersal = mob.getDispersalDistance();
         boolean tooClose = natal.distSqr(mob.blockPosition()) < dispersal * dispersal;
         // Close to home it leaves at once; far enough away it only moves on once it has had time to look around
         if (!tooClose && mob.tickCount < nextHopTick) {
             return false;
         }
-        this.target = chooseTarget();
+        this.target = chooseTarget(natal);
         return this.target != null;
     }
 
@@ -136,8 +132,7 @@ public class DisperseGoal extends Goal {
 
     // Where to go next: a food site its parents knew about (and that's far from the birth nest), else a
     // hop in a steady direction away from where it was born.
-    private BlockPos chooseTarget() {
-        BlockPos natal = mob.getNatalNestPos();
+    private BlockPos chooseTarget(BlockPos natal) {
         double dispersal = mob.getDispersalDistance();
 
         FoodSite bestSite = null;

@@ -1,7 +1,6 @@
 package yukkuricraft.entity.ai;
 
 import net.minecraft.world.entity.ai.goal.Goal;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.phys.Vec3;
 import yukkuricraft.entity.Abundance;
 import yukkuricraft.entity.FoodSite;
@@ -24,11 +23,11 @@ public class RevisitFoodGoal extends Goal {
     private static final boolean DEBUG = false;
 
     private static final double ARRIVE_DISTANCE_SQR = 6.25; // 2.5 blocks: it counts as having been to a hunting ground only once it is really there
-    private static final double NEAR_PATHING_RANGE = 40.0;  // beyond this, head in its direction instead of planning the route
+    private static final double NEAR_PATHING_RANGE = 16.0;  // beyond this, head in its direction instead of planning the route (matches how far it can path)
     private static final int LINGER_TICKS = 100;            // how long to look around after arriving
     private static final int TIME_LIMIT = 6000;             // give up on a trip after 5 minutes
-    private static final int STUCK_CHECK_TICKS = 100;       // no progress for this long means it's stuck
-    private static final double STUCK_PROGRESS = 3.0;       // blocks closer that count as progress
+    private static final int STUCK_CHECK_TICKS = 100;       // every 5 seconds it checks it has actually got somewhere
+    private static final double STUCK_MOVE_SQR = 9.0;       // moving less than 3 blocks in that time means it's stuck
     private static final int MAX_NO_ROUTE = 3;              // route checks that fail before giving up
 
     private enum Phase { TRAVEL, SEARCH }
@@ -44,7 +43,7 @@ public class RevisitFoodGoal extends Goal {
     private int noRouteCount;
     private int lingerTicks;
     private int arrivedTick;
-    private double bestDistance;
+    private Vec3 stuckAnchor;   // where it was at the last stuck check
     private boolean done;
     private boolean reported;
     private boolean invited; // going along on a partner's trip rather than setting off by itself
@@ -53,10 +52,6 @@ public class RevisitFoodGoal extends Goal {
         this.mob = mob;
         this.speed = speed;
         this.setFlags(EnumSet.of(Goal.Flag.MOVE));
-    }
-
-    private boolean canGrief() {
-        return mob.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
     }
 
     // Count stuck and linger time every tick, not every other tick
@@ -69,7 +64,7 @@ public class RevisitFoodGoal extends Goal {
     public boolean canUse() {
         // Its partner found a ground with lots and lots of food and asked it along: no waiting around
         FoodSite invitation = mob.takeTripInvitation();
-        if (invitation != null && canGrief()) {
+        if (invitation != null && mob.canGrief()) {
             this.site = invitation;
             this.invited = true;
             return true;
@@ -81,7 +76,7 @@ public class RevisitFoodGoal extends Goal {
         }
         cooldown = 100 + mob.getRandom().nextInt(100);
 
-        if (!mob.wantsFoodTrip() || !canGrief()) {
+        if (!mob.wantsFoodTrip() || !mob.canGrief()) {
             return false;
         }
         this.site = mob.pickFoodSite();
@@ -91,7 +86,7 @@ public class RevisitFoodGoal extends Goal {
     @Override
     public boolean canContinueToUse() {
         return !done && site != null && totalTicks < TIME_LIMIT
-                && !mob.shouldStayHome() && canGrief()
+                && !mob.shouldStayHome() && mob.canGrief()
                 && (phase == Phase.SEARCH || (invited ? mob.canKeepJoiningTrip() : mob.wantsFoodTrip()));
     }
 
@@ -105,13 +100,13 @@ public class RevisitFoodGoal extends Goal {
         repathDelay = 0;
         done = false;
         reported = false;
-        bestDistance = Math.sqrt(mob.distanceToSqr(Vec3.atCenterOf(site.pos)));
+        stuckAnchor = mob.position();
         if (!invited && site.isSurveyed() && site.abundance() == Abundance.LOTS_AND_LOTS) {
             mob.inviteMateTo(site); // lots and lots: bring the partner too, to carry more home
         }
         if (DEBUG) {
             System.out.println("[RevisitFoodGoal] start: site=" + site.pos + " wins=" + site.wins
-                    + " fails=" + site.fails + " distance=" + bestDistance);
+                    + " fails=" + site.fails + " distance=" + Math.sqrt(mob.distanceToSqr(Vec3.atCenterOf(site.pos))));
         }
     }
 
@@ -150,17 +145,21 @@ public class RevisitFoodGoal extends Goal {
             arrivedTick = mob.tickCount;
             lingerTicks = 0;
             mob.surveyFood(site); // count what's here before it starts eating it
+            mob.anchorSite(site); // and make sure it is a waypoint, joined to the way it came
             mob.getNavigation().stop();
             return;
         }
 
         double distance = Math.sqrt(distanceSqr);
-        if (distance < bestDistance - STUCK_PROGRESS) {
-            bestDistance = distance;
+        // Stuck means not getting anywhere, not "not getting closer": the way round a wall leads away from the
+        // destination for a while
+        if (++stuckTimer >= STUCK_CHECK_TICKS) {
             stuckTimer = 0;
-        } else if (++stuckTimer >= STUCK_CHECK_TICKS) {
-            giveUp();
-            return;
+            if (mob.position().distanceToSqr(stuckAnchor) < STUCK_MOVE_SQR) {
+                giveUp();
+                return;
+            }
+            stuckAnchor = mob.position();
         }
 
         if (--repathDelay <= 0) {
@@ -178,7 +177,9 @@ public class RevisitFoodGoal extends Goal {
             // Too far to plan the whole route: head its way, and the path planner gets as far as it can each time
             mob.getNavigation().moveTo(target.x, target.y, target.z, speed);
         } else if (!mob.walkTo(target.x, target.y, target.z, speed, 1)) {
-            if (++noRouteCount >= MAX_NO_ROUTE) {
+            // The waypoints brought it as near as they could but it can't walk the rest (a wall in the way): the
+            // waypoint it finished at is on the wrong side, so try another way in before giving up
+            if (!mob.rejectRouteEnd() && ++noRouteCount >= MAX_NO_ROUTE) {
                 giveUp(); // no walkable route: a fence or a cliff is in the way
             }
         }

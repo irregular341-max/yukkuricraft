@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 // The food stash of every nest in one dimension, saved with the world. It lives here rather than as items
 // lying on the ground or in a block, so it works for carpets as well as the nest block, and nothing that
@@ -95,6 +96,18 @@ public class NestStash extends SavedData {
             }
         }
         return found;
+    }
+
+    // Adds up `value` over everything stashed here, without copying the stacks
+    public int sum(BlockPos nest, ToIntFunction<ItemStack> value) {
+        List<ItemStack> list = stashes.get(nest.asLong());
+        int total = 0;
+        if (list != null) {
+            for (ItemStack stack : list) {
+                total += value.applyAsInt(stack);
+            }
+        }
+        return total;
     }
 
     public boolean hasAny(BlockPos nest) {

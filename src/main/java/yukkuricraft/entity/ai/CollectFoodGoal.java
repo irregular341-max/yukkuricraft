@@ -1,13 +1,11 @@
 package yukkuricraft.entity.ai;
 
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import yukkuricraft.entity.YukkuriEntity;
 
-import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 

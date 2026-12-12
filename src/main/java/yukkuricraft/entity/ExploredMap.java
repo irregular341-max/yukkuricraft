@@ -5,7 +5,9 @@ import net.minecraft.util.RandomSource;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 // Which parts of the world a Yukkuri has already been to. The world is cut into square cells, and a cell is
@@ -15,11 +17,18 @@ import java.util.function.Predicate;
 public final class ExploredMap {
     public static final int CELL = 12;          // blocks per side
     private static final int MAX_CELLS = 256;
+    private static final int STRIKES_TO_FORSAKE = 3; // this many failures in one area and it is never gone back to
+    private static final int MAX_STRIKE_CELLS = 1024;
 
     private final Map<Long, Long> visited = new HashMap<>(); // cell -> game time of the last visit
     // Cells it tried to get to and couldn't (walled off, across water...): cell -> game time it gave up. They aren't
     // explored, so they don't open up the cells behind them either. They're skipped until they've expired.
     private final Map<Long, Long> blocked = new HashMap<>();
+
+    // Failures per cell: couldn't get there, or went and looked and found nothing. Unlike the other memories these
+    // never expire, because enough of them make a cell "forsaken": somewhere it never explores again.
+    private final Map<Long, Integer> strikes = new HashMap<>();
+    private final Set<Long> forsaken = new HashSet<>();
 
     public static int cellOf(int coordinate) {
         return Math.floorDiv(coordinate, CELL);
@@ -29,6 +38,10 @@ public final class ExploredMap {
         return ((long) cellX << 32) | (cellZ & 0xFFFFFFFFL);
     }
 
+    private static long keyOf(BlockPos pos) {
+        return key(cellOf(pos.getX()), cellOf(pos.getZ()));
+    }
+
     public int size() {
         return visited.size();
     }
@@ -36,6 +49,51 @@ public final class ExploredMap {
     public void clear() {
         visited.clear();
         blocked.clear();
+        strikes.clear();
+        forsaken.clear();
+    }
+
+    public int forsakenCount() {
+        return forsaken.size();
+    }
+
+    public boolean isForsaken(int cellX, int cellZ) {
+        return forsaken.contains(key(cellX, cellZ));
+    }
+
+    // One more failure in this area. After STRIKES_TO_FORSAKE of them it is given up on for good.
+    public void addStrike(BlockPos pos) {
+        long key = keyOf(pos);
+        if (strikes.merge(key, 1, Integer::sum) >= STRIKES_TO_FORSAKE) {
+            forsaken.add(key);
+        }
+        while (strikes.size() > MAX_STRIKE_CELLS) {
+            Long drop = null;
+            for (Long candidate : strikes.keySet()) {
+                if (!forsaken.contains(candidate)) {
+                    drop = candidate;
+                    break;
+                }
+            }
+            if (drop == null) {
+                break;
+            }
+            strikes.remove(drop);
+        }
+    }
+
+    // Gives up on this area for good, straight away
+    public void forsake(BlockPos pos) {
+        long key = keyOf(pos);
+        strikes.put(key, STRIKES_TO_FORSAKE);
+        forsaken.add(key);
+    }
+
+    // Food turned up here after all: whatever was held against the area is forgiven
+    public void clearStrikes(BlockPos pos) {
+        long key = keyOf(pos);
+        strikes.remove(key);
+        forsaken.remove(key);
     }
 
     public int blockedCount() {
@@ -44,17 +102,23 @@ public final class ExploredMap {
 
     // It couldn't get to this area: write it off, without counting it as explored
     public void markBlocked(BlockPos pos, long now) {
-        blocked.put(key(cellOf(pos.getX()), cellOf(pos.getZ())), now);
-        while (blocked.size() > MAX_CELLS) {
+        blocked.put(keyOf(pos), now);
+        addStrike(pos);
+        forgetOldest(blocked);
+    }
+
+    // Forgets the oldest entries once there are too many
+    private static void forgetOldest(Map<Long, Long> times) {
+        while (times.size() > MAX_CELLS) {
             long oldestKey = 0;
             long oldestTime = Long.MAX_VALUE;
-            for (Map.Entry<Long, Long> entry : blocked.entrySet()) {
+            for (Map.Entry<Long, Long> entry : times.entrySet()) {
                 if (entry.getValue() < oldestTime) {
                     oldestTime = entry.getValue();
                     oldestKey = entry.getKey();
                 }
             }
-            blocked.remove(oldestKey);
+            times.remove(oldestKey);
         }
     }
 
@@ -70,28 +134,13 @@ public final class ExploredMap {
     }
 
     public void markVisited(BlockPos pos, long now) {
-        visited.put(key(cellOf(pos.getX()), cellOf(pos.getZ())), now);
-        trim();
+        visited.put(keyOf(pos), now);
+        forgetOldest(visited);
     }
 
     public boolean isExplored(int cellX, int cellZ, long now, long expiry) {
         Long time = visited.get(key(cellX, cellZ));
         return time != null && now - time < expiry;
-    }
-
-    // Forget the oldest visits once there are too many
-    private void trim() {
-        while (visited.size() > MAX_CELLS) {
-            long oldestKey = 0;
-            long oldestTime = Long.MAX_VALUE;
-            for (Map.Entry<Long, Long> entry : visited.entrySet()) {
-                if (entry.getValue() < oldestTime) {
-                    oldestTime = entry.getValue();
-                    oldestKey = entry.getKey();
-                }
-            }
-            visited.remove(oldestKey);
-        }
     }
 
     public void mergeFrom(ExploredMap other) {
@@ -101,7 +150,18 @@ public final class ExploredMap {
         for (Map.Entry<Long, Long> entry : other.blocked.entrySet()) {
             blocked.merge(entry.getKey(), entry.getValue(), Long::max);
         }
-        trim();
+        for (Map.Entry<Long, Integer> entry : other.strikes.entrySet()) {
+            strikes.merge(entry.getKey(), entry.getValue(), Math::max);
+        }
+        forsaken.addAll(other.forsaken);
+        forgetOldest(visited);
+        forgetOldest(blocked);
+    }
+
+    // Does an explored cell border this one (not counting diagonals)?
+    private boolean touchesExplored(int cellX, int cellZ, long now, long expiry) {
+        return isExplored(cellX + 1, cellZ, now, expiry) || isExplored(cellX - 1, cellZ, now, expiry)
+                || isExplored(cellX, cellZ + 1, now, expiry) || isExplored(cellX, cellZ - 1, now, expiry);
     }
 
     // The centre of the best cell to explore next: unexplored, touching an explored one, within `radiusCells`
@@ -119,14 +179,11 @@ public final class ExploredMap {
             for (int dz = -radiusCells; dz <= radiusCells; dz++) {
                 int cellX = centerX + dx;
                 int cellZ = centerZ + dz;
-                if (isExplored(cellX, cellZ, now, expiry) || isBlocked(cellX, cellZ, now, blockedExpiry)) {
+                if (isExplored(cellX, cellZ, now, expiry) || isBlocked(cellX, cellZ, now, blockedExpiry)
+                        || isForsaken(cellX, cellZ)) {
                     continue;
                 }
-                boolean touchesKnown = isExplored(cellX + 1, cellZ, now, expiry)
-                        || isExplored(cellX - 1, cellZ, now, expiry)
-                        || isExplored(cellX, cellZ + 1, now, expiry)
-                        || isExplored(cellX, cellZ - 1, now, expiry);
-                if (!touchesKnown) {
+                if (!touchesExplored(cellX, cellZ, now, expiry)) {
                     continue;
                 }
                 BlockPos center = new BlockPos(cellX * CELL + CELL / 2, from.getY(), cellZ * CELL + CELL / 2);
@@ -165,6 +222,29 @@ public final class ExploredMap {
         blocked.clear();
         for (int i = 0; i < keys.length && i < times.length; i++) {
             blocked.put(keys[i], times[i]);
+        }
+    }
+
+    public long[] saveForsaken() {
+        return forsaken.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    public long[] saveStrikeKeys() {
+        return strikes.keySet().stream().mapToLong(Long::longValue).toArray();
+    }
+
+    public int[] saveStrikeCounts() {
+        return strikes.keySet().stream().mapToInt(strikes::get).toArray();
+    }
+
+    public void loadStrikes(long[] forsakenKeys, long[] strikeKeys, int[] strikeCounts) {
+        forsaken.clear();
+        strikes.clear();
+        for (long key : forsakenKeys) {
+            forsaken.add(key);
+        }
+        for (int i = 0; i < strikeKeys.length && i < strikeCounts.length; i++) {
+            strikes.put(strikeKeys[i], strikeCounts[i]);
         }
     }
 

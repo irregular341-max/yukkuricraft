@@ -10,7 +10,6 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.BiPredicate;
 
@@ -25,6 +24,7 @@ public final class WaypointMap {
         public long lastUsed;
         public int failures;   // times the Yukkuri couldn't get to it; too many and it's forgotten
         public int avoidUntil; // after a failure it's skipped until this tick (the owner's tick count)
+        public boolean anchor;         // a hunting ground sits here: it is never merged away or forgotten
         public long deadEndSince = -1; // game time it was labelled a dead end (exploring on from here got nowhere), or -1
 
         // Exploring from here found nothing reachable. The label wears off after `expiry` ticks, since the way
@@ -40,7 +40,7 @@ public final class WaypointMap {
     }
 
     private static final int MAX_NODES = 200;
-    private static final double MERGE_RADIUS_SQR = 25.0; // a new waypoint within 5 blocks of an old one reuses it
+    public static final double MERGE_RADIUS_SQR = 25.0; // a new waypoint within 5 blocks of an old one reuses it
 
     private static final long STALE_TICKS = 72000;  // a dangling waypoint unused for 3 days is forgotten
     private static final long ORPHAN_TICKS = 12000; // one with no links at all goes after half a day
@@ -163,13 +163,7 @@ public final class WaypointMap {
         while (nodes.size() > MAX_NODES) {
             Node oldest = null;
             for (Node node : nodes) {
-                boolean protectedNode = false;
-                for (BlockPos spot : keep) {
-                    if (spot != null && node.pos.distSqr(spot) <= MERGE_RADIUS_SQR) {
-                        protectedNode = true;
-                    }
-                }
-                if (!protectedNode && (oldest == null || node.lastUsed < oldest.lastUsed)) {
+                if (!isProtected(node, keep) && (oldest == null || node.lastUsed < oldest.lastUsed)) {
                     oldest = node;
                 }
             }
@@ -181,6 +175,9 @@ public final class WaypointMap {
     }
 
     private static boolean isProtected(Node node, BlockPos[] keep) {
+        if (node.anchor) {
+            return true;
+        }
         for (BlockPos spot : keep) {
             if (spot != null && node.pos.distSqr(spot) <= MERGE_RADIUS_SQR) {
                 return true;
@@ -226,14 +223,15 @@ public final class WaypointMap {
             }
             for (int j = i + 1; j < snapshot.size() && tests < mergeTests; j++) {
                 Node b = snapshot.get(j);
-                if (gone.contains(b) || a.pos.distSqr(b.pos) > MERGE_RADIUS_SQR) {
-                    continue;
+                if (gone.contains(b) || a.pos.distSqr(b.pos) > MERGE_RADIUS_SQR || (a.anchor && b.anchor)) {
+                    continue; // two hunting grounds are never merged into one
                 }
                 tests++;
                 if (!sameSpot.test(a.pos, b.pos)) {
                     continue;
                 }
-                boolean keepA = isProtected(a, keep) == isProtected(b, keep)
+                boolean keepA = a.anchor != b.anchor ? a.anchor
+                        : isProtected(a, keep) == isProtected(b, keep)
                         ? a.lastUsed >= b.lastUsed : isProtected(a, keep);
                 Node survivor = keepA ? a : b;
                 Node other = keepA ? b : a;
@@ -257,6 +255,7 @@ public final class WaypointMap {
                 link(survivor, linked);
             }
         }
+        survivor.anchor |= other.anchor;
         survivor.lastUsed = Math.max(survivor.lastUsed, other.lastUsed);
         survivor.failures = Math.min(survivor.failures, other.failures);
         survivor.avoidUntil = Math.min(survivor.avoidUntil, other.avoidUntil);
@@ -264,58 +263,102 @@ public final class WaypointMap {
                 ? Math.max(survivor.deadEndSince, other.deadEndSince) : -1; // only a dead end if both agree
     }
 
-    // The shortest chain of waypoints from one to the other (by walking distance along the links),
-    // or null if they aren't connected
+    // The chain of waypoints with the fewest waypoints between the two, or null if they aren't connected. It searches
+    // from both ends at once, a ring of waypoints at a time (smaller side first), checking every connection, until
+    // the two searches meet in the middle. Waypoints that failed recently are skipped, unless they are an end.
     @Nullable
     public List<BlockPos> route(Node from, Node to, int nowTick) {
-        record Entry(Node node, double distance) {
+        if (from == to) {
+            return new ArrayList<>(List.of(from.pos));
         }
-        Map<Node, Double> best = new HashMap<>();
-        Map<Node, Node> previous = new HashMap<>();
-        PriorityQueue<Entry> queue = new PriorityQueue<>(Comparator.comparingDouble(Entry::distance));
-        best.put(from, 0.0);
-        queue.add(new Entry(from, 0.0));
+        Map<Node, Node> fromParent = new HashMap<>();
+        Map<Node, Node> toParent = new HashMap<>();
+        Map<Node, Integer> fromDepth = new HashMap<>();
+        Map<Node, Integer> toDepth = new HashMap<>();
+        fromParent.put(from, null);
+        toParent.put(to, null);
+        fromDepth.put(from, 0);
+        toDepth.put(to, 0);
+        List<Node> fromFront = new ArrayList<>(List.of(from));
+        List<Node> toFront = new ArrayList<>(List.of(to));
 
-        while (!queue.isEmpty()) {
-            Entry entry = queue.poll();
-            if (entry.distance() > best.getOrDefault(entry.node(), Double.MAX_VALUE)) {
-                continue;
-            }
-            if (entry.node() == to) {
-                break;
-            }
-            for (Node next : entry.node().links) {
-                if (next.avoidUntil > nowTick && next != to) {
-                    continue; // it failed recently: route around it if there's another way
+        while (!fromFront.isEmpty() && !toFront.isEmpty()) {
+            boolean forward = fromFront.size() <= toFront.size();
+            List<Node> front = forward ? fromFront : toFront;
+            Map<Node, Node> parent = forward ? fromParent : toParent;
+            Map<Node, Integer> depth = forward ? fromDepth : toDepth;
+            Map<Node, Integer> otherDepth = forward ? toDepth : fromDepth;
+
+            List<Node> next = new ArrayList<>();
+            Node meeting = null;
+            int fewest = Integer.MAX_VALUE;
+            for (Node node : front) {
+                for (Node link : node.links) {
+                    if (parent.containsKey(link)) {
+                        continue;
+                    }
+                    if (link.avoidUntil > nowTick && link != from && link != to) {
+                        continue; // it failed recently: route around it if there's another way
+                    }
+                    parent.put(link, node);
+                    depth.put(link, depth.get(node) + 1);
+                    next.add(link);
+                    Integer there = otherDepth.get(link);
+                    if (there != null && depth.get(link) + there < fewest) {
+                        fewest = depth.get(link) + there;
+                        meeting = link;
+                    }
                 }
-                double distance = entry.distance() + Math.sqrt(entry.node().pos.distSqr(next.pos));
-                if (distance < best.getOrDefault(next, Double.MAX_VALUE)) {
-                    best.put(next, distance);
-                    previous.put(next, entry.node());
-                    queue.add(new Entry(next, distance));
+            }
+            if (meeting != null) {
+                LinkedList<BlockPos> path = new LinkedList<>();
+                for (Node node = meeting; node != null; node = fromParent.get(node)) {
+                    path.addFirst(node.pos);
                 }
+                for (Node node = toParent.get(meeting); node != null; node = toParent.get(node)) {
+                    path.addLast(node.pos);
+                }
+                return path;
+            }
+            if (forward) {
+                fromFront = next;
+            } else {
+                toFront = next;
             }
         }
-        if (!best.containsKey(to)) {
-            return null;
+        return null;
+    }
+
+    // The waypoint at this spot (within `radiusSqr`), or a new one, marked as an anchor: a hunting ground
+    public Node ensureAnchor(BlockPos pos, long now, double radiusSqr) {
+        Node node = nearest(pos, radiusSqr);
+        if (node == null) {
+            node = add(pos, now);
         }
-        LinkedList<BlockPos> path = new LinkedList<>();
-        for (Node node = to; node != null; node = previous.get(node)) {
-            path.addFirst(node.pos);
-        }
-        return path;
+        node.anchor = true;
+        node.lastUsed = now;
+        return node;
     }
 
     // Takes in another Yukkuri's map. Waypoints that land close to ones already here merge with them,
-    // which joins the two maps up where they overlap.
-    public void mergeFrom(WaypointMap other, long now, BiPredicate<BlockPos, BlockPos> sameSpot, BlockPos... keep) {
+    // which joins the two maps up where they overlap. A link is only copied across if it is short enough and has a
+    // clear line between its ends (`linkOk`): once two waypoints have merged with others, a link that was fine on
+    // the other Yukkuri's map can end up running through a wall or out to a great length on this one.
+    public void mergeFrom(WaypointMap other, long now, BiPredicate<BlockPos, BlockPos> sameSpot,
+                          BiPredicate<BlockPos, BlockPos> linkOk, double maxLinkSqr, BlockPos... keep) {
         Map<Node, Node> mapped = new HashMap<>();
         for (Node theirs : other.nodes) {
-            mapped.put(theirs, addOrMerge(theirs.pos, now, sameSpot));
+            Node ours = addOrMerge(theirs.pos, now, sameSpot);
+            ours.anchor |= theirs.anchor;
+            mapped.put(theirs, ours);
         }
         for (Node theirs : other.nodes) {
             for (Node linked : theirs.links) {
-                link(mapped.get(theirs), mapped.get(linked));
+                Node a = mapped.get(theirs);
+                Node b = mapped.get(linked);
+                if (a != b && !a.links.contains(b) && a.pos.distSqr(b.pos) <= maxLinkSqr && linkOk.test(a.pos, b.pos)) {
+                    link(a, b);
+                }
             }
         }
         prune(keep);
@@ -361,13 +404,14 @@ public final class WaypointMap {
 
     // Call after load: puts the labels back on the waypoints at those positions
     public void loadDeadEnds(long[] pairs) {
+        Map<Long, Node> byPos = new HashMap<>();
+        for (Node node : nodes) {
+            byPos.putIfAbsent(node.pos.asLong(), node);
+        }
         for (int i = 0; i + 1 < pairs.length; i += 2) {
-            BlockPos pos = BlockPos.of(pairs[i]);
-            for (Node node : nodes) {
-                if (node.pos.equals(pos)) {
-                    node.deadEndSince = pairs[i + 1];
-                    break;
-                }
+            Node node = byPos.get(pairs[i]);
+            if (node != null) {
+                node.deadEndSince = pairs[i + 1];
             }
         }
     }

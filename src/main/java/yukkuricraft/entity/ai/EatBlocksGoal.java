@@ -3,7 +3,6 @@ package yukkuricraft.entity.ai;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,6 +19,7 @@ import java.util.List;
 //      sugar cane...), breaks it without dropping anything, and eats it. See YukkuriEntity.blockHungerValue.
 //  FORAGE (forage = true): a well-fed adult with a nest harvests ripe crops, flowers and sugar cane, so they
 //      drop as items, and picks grass as grass dango, which it keeps in hand. CollectFoodGoal then carries those to the nest stash. See YukkuriEntity.isForageable.
+@SuppressWarnings("resource") // Level needs no closing
 public class EatBlocksGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
     private static final boolean DEBUG = false;
@@ -44,11 +44,6 @@ public class EatBlocksGoal extends Goal {
         this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
     }
 
-    // Same rule vanilla uses for creepers, endermen, etc.: the mobGriefing game rule turns this off
-    private boolean canGrief() {
-        return mob.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
-    }
-
     private boolean wanted() {
         if (mob.shouldStayHome()) {
             return false; // stay put while it rains, or at night
@@ -66,7 +61,7 @@ public class EatBlocksGoal extends Goal {
         cooldown = 40 + mob.getRandom().nextInt(20);
 
         boolean wanted = wanted();
-        boolean griefing = canGrief();
+        boolean griefing = mob.canGrief();
         BlockPos found = (wanted && griefing) ? findFood() : null;
 
         if (DEBUG) {
@@ -82,7 +77,7 @@ public class EatBlocksGoal extends Goal {
     public boolean canContinueToUse() {
         return target != null
                 && wanted()
-                && canGrief()
+                && mob.canGrief()
                 && isEdible(mob.level(), target)
                 && chaseTicks < GIVE_UP_TICKS;
     }
