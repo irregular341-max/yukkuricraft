@@ -635,7 +635,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     + ", " + residents + " adult(s) living there, " + describeYoung(this.nestPos)
                     + ", stash " + countStash(this.level(), this.nestPos) + " items"));
         } else {
-            player.sendSystemMessage(Component.literal("Nest: none"));
+            player.sendSystemMessage(Component.literal("Nest: none (" + this.whyNoNest() + ")"));
         }
         if (this.homeNestPos != null) {
             player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)
@@ -650,6 +650,37 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         player.sendSystemMessage(Component.literal(this.traceTicks > 0
                 ? "Showing its paths while you hold the gohei (use again to hide)"
                 : "Path display off"));
+    }
+
+    // The most likely reason this Yukkuri has no nest yet, for the gohei readout
+    private String whyNoNest() {
+        if (this.isBaby()) {
+            return "still a baby: only adults settle";
+        }
+        if (this.isAbandonedAnything()) {
+            return "it recently abandoned a nest it couldn't reach";
+        }
+        if (this.homeNestPos != null && this.homeNestPos.distSqr(this.blockPosition()) < DISPERSAL_DISTANCE * DISPERSAL_DISTANCE) {
+            return "must settle at least " + (int) DISPERSAL_DISTANCE + " blocks from its birth nest, now "
+                    + Math.round(Math.sqrt(this.homeNestPos.distSqr(this.blockPosition()))) + " away";
+        }
+        if (!this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) {
+            return "mobGriefing is off, so it can't dig or build a nest";
+        }
+        if (this.hunger < BUILD_MIN_HUNGER) {
+            return "too hungry to build: hunger " + this.hunger + ", needs " + BUILD_MIN_HUNGER;
+        }
+        if (this.isRainyWeather()) {
+            return "waiting out the rain";
+        }
+        if (this.bestBurrowScore() < 0) {
+            return "no dirt hillside here to dig a burrow into, and no free covered spot nearby";
+        }
+        return "a place to dig exists nearby; it checks every few seconds";
+    }
+
+    private boolean isAbandonedAnything() {
+        return !this.abandonedNests.isEmpty();
     }
 
     // "3 babies (1 newborn)": the living babies born at this nest. Babies are counted against the nest they
