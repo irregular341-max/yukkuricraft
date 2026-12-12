@@ -18,11 +18,13 @@ import java.util.function.Predicate;
 
 // The food stash of every nest in one dimension, saved with the world. It lives here rather than as items
 // lying on the ground or in a block, so it works for carpets as well as the nest block, and nothing that
-// clears or culls item entities can destroy it. Each nest has up to MAX_SLOTS stacks, found by its position.
+// clears or culls item entities can destroy it. Each nest has up to MAX_SLOTS stacks of at most MAX_STACK
+// items each, found by its position.
 // Read and written only on the server.
 public class NestStash extends SavedData {
     private static final String DATA_NAME = "yukkuricraft_nest_stash";
-    public static final int MAX_SLOTS = 27;
+    public static final int MAX_SLOTS = 9;   // storage slots in a nest (one row of a chest)
+    public static final int MAX_STACK = 32;  // most items in one slot (less for items that stack lower)
 
     private final Map<Long, List<ItemStack>> stashes = new HashMap<>();
 
@@ -36,6 +38,38 @@ public class NestStash extends SavedData {
     public int count(BlockPos nest) {
         List<ItemStack> list = stashes.get(nest.asLong());
         return list == null ? 0 : total(list);
+    }
+
+    public boolean hasAny(BlockPos nest) {
+        return count(nest) > 0;
+    }
+
+    // A copy of what's stored here, for showing in a screen
+    public List<ItemStack> snapshot(BlockPos nest) {
+        List<ItemStack> copy = new ArrayList<>();
+        List<ItemStack> list = stashes.get(nest.asLong());
+        if (list != null) {
+            for (ItemStack stack : list) {
+                copy.add(stack.copy());
+            }
+        }
+        return copy;
+    }
+
+    // Replaces what's stored here with this list (empty stacks dropped), after a player changed it in a screen
+    public void replace(BlockPos nest, List<ItemStack> items) {
+        List<ItemStack> list = new ArrayList<>();
+        for (ItemStack stack : items) {
+            if (!stack.isEmpty()) {
+                list.add(stack.copy());
+            }
+        }
+        if (list.isEmpty()) {
+            stashes.remove(nest.asLong());
+        } else {
+            stashes.put(nest.asLong(), list);
+        }
+        setDirty();
     }
 
     // Is there something here that `ok` accepts?
@@ -65,15 +99,15 @@ public class NestStash extends SavedData {
             if (toMove <= 0) {
                 break;
             }
-            if (ItemStack.isSameItemSameComponents(slot, rest) && slot.getCount() < slot.getMaxStackSize()) {
-                int n = Math.min(toMove, slot.getMaxStackSize() - slot.getCount());
+            if (ItemStack.isSameItemSameComponents(slot, rest) && slot.getCount() < stackLimit(slot)) {
+                int n = Math.min(toMove, stackLimit(slot) - slot.getCount());
                 slot.grow(n);
                 toMove -= n;
                 moved += n;
             }
         }
         while (toMove > 0 && list.size() < MAX_SLOTS) {
-            int n = Math.min(toMove, rest.getMaxStackSize());
+            int n = Math.min(toMove, stackLimit(rest));
             list.add(rest.copyWithCount(n));
             toMove -= n;
             moved += n;
@@ -132,6 +166,11 @@ public class NestStash extends SavedData {
             }
         }
         setDirty();
+    }
+
+    // How many of this item fit in one slot
+    public static int stackLimit(ItemStack stack) {
+        return Math.min(MAX_STACK, stack.getMaxStackSize());
     }
 
     private static int total(List<ItemStack> list) {

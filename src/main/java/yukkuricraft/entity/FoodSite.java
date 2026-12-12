@@ -3,14 +3,15 @@ package yukkuricraft.entity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 
-// A place where a Yukkuri found food, and how well coming back there has gone.
+// A place where a Yukkuri found food, and how well coming back there has gone. Players see these as
+// "Mr. Hunting Grounds" (on the gohei). A Yukkuri's own nest and stash never count as one.
 // Finding food here again adds a win and wipes the failures; arriving and finding nothing adds a failure.
 public final class FoodSite {
     public final BlockPos pos;
     public int wins;
     public int fails;
     public long lastVisit;     // game time of the last trip here
-    public long depletedUntil; // game time until which the Yukkuri leaves this site alone
+    public long depletedUntil; // after coming up empty, it's left alone until this game time
 
     public FoodSite(BlockPos pos) {
         this.pos = pos;
@@ -38,7 +39,7 @@ public final class FoodSite {
         tag.putInt("Wins", this.wins);
         tag.putInt("Fails", this.fails);
         tag.putLong("Visit", this.lastVisit);
-        tag.putLong("DepletedUntil", this.depletedUntil);
+        tag.putLong("Depleted", this.depletedUntil);
         return tag;
     }
 
@@ -47,7 +48,7 @@ public final class FoodSite {
         site.wins = tag.getInt("Wins");
         site.fails = tag.getInt("Fails");
         site.lastVisit = tag.getLong("Visit");
-        site.depletedUntil = tag.getLong("DepletedUntil");
+        site.depletedUntil = tag.getLong("Depleted");
         return site;
     }
 }

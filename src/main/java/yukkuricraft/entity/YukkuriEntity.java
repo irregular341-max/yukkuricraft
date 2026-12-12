@@ -26,7 +26,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.AgeableMob;
@@ -233,6 +232,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int NEST_SEARCH_HEIGHT = 3;      // blocks up and down
     public static final int BURROW_SEARCH_RANGE = 8;      // how far it looks for a hillside to dig a burrow into
     public static final int BURROW_SEARCH_HEIGHT = 2;
+    private static final double OWN_HOME_IGNORE_SQR = 36.0; // within 6 blocks of its own nest is "home", not a hunting ground
     private static final int BUILD_MIN_HUNGER = 10;       // too hungry to dig a burrow below this
     private static final int JOIN_SEARCH_RADIUS = 32;     // how far to look for a nest with a free place
     private static final int NEST_LOOKUP_RADIUS = 48;     // how far to look for a nest's residents
@@ -616,7 +616,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
         String hungerLine = "Hunger " + this.hunger + "/" + MAX_HUNGER;
         if (this.isBaby()) {
-            hungerLine += ", growing at " + Math.round(this.getGrowthRate() * 100) + "% of normal";
+            // Shown against the best pace this mod allows (BABY_GROWTH_RATE), so a full baby reads 100%
+            hungerLine += ", growing at " + Math.round(this.getGrowthRate() / BABY_GROWTH_RATE * 100) + "% pace";
         }
         player.sendSystemMessage(Component.literal(hungerLine));
 
@@ -631,23 +632,35 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.nestPos != null) {
             int residents = getNestOccupants(this.level(), this.nestPos).size();
             player.sendSystemMessage(Component.literal("Nest: " + describePos(this.nestPos, player)
-                    + ", " + residents + " living there, stash " + countStash(this.level(), this.nestPos)
-                    + " items"));
+                    + ", " + residents + " adult(s) living there, " + describeYoung(this.nestPos)
+                    + ", stash " + countStash(this.level(), this.nestPos) + " items"));
         } else {
             player.sendSystemMessage(Component.literal("Nest: none"));
         }
         if (this.homeNestPos != null) {
-            player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)));
+            player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)
+                    + ", " + describeYoung(this.homeNestPos)));
         }
         if (!this.getMainHandItem().isEmpty()) {
             player.sendSystemMessage(Component.literal("Carrying: " + this.getMainHandItem().getCount() + " "
                     + this.getMainHandItem().getHoverName().getString()));
         }
-        player.sendSystemMessage(Component.literal("Remembers " + this.foodSites.size() + " food site(s) and "
+        player.sendSystemMessage(Component.literal("Remembers " + this.foodSites.size() + " Mr. Hunting Ground(s) and "
                 + this.waypoints.size() + " waypoint(s)"));
         player.sendSystemMessage(Component.literal(this.traceTicks > 0
                 ? "Showing its paths while you hold the gohei (use again to hide)"
                 : "Path display off"));
+    }
+
+    // "3 babies (1 newborn)": the living babies born at this nest. Babies are counted against the nest they
+    // were born at, and stop counting once they've grown up and settled elsewhere.
+    private String describeYoung(BlockPos nest) {
+        List<YukkuriEntity> young = this.level().getEntitiesOfClass(YukkuriEntity.class,
+                new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
+                y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos));
+        long newborns = young.stream().filter(YukkuriEntity::isNewborn).count();
+        String text = young.size() + (young.size() == 1 ? " baby" : " babies");
+        return newborns > 0 ? text + " (" + newborns + " newborn)" : text;
     }
 
     private static String capitalize(String text) {
@@ -660,7 +673,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Draws, for every nearby player holding a gohei: the nest (white column), birth nest (blue flames),
-    // remembered food sites (green sparkles), the waypoint map (blue dots and lines) and the route it is
+    // remembered Mr. Hunting Grounds (green sparkles), the waypoint map (blue dots and lines) and the route it is
     // following right now (red line from the Yukkuri onwards).
     private void traceParticles() {
         if (!(this.level() instanceof ServerLevel level)) {
@@ -1030,6 +1043,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             this.nestPos = null;
             return;
         }
+        this.foodSites.removeIf(site -> this.isAtOwnHome(site.pos)); // forget any it noted down around home
         if (!isRoofed(level, this.nestPos)) {
             this.nestPos = null; // uncovered: it's no longer a home, but the stash stays for whoever moves in
             return;
@@ -1434,6 +1448,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // Called whenever this Yukkuri finds or eats food: adds the place to its memory, or strengthens it
     public void rememberFood(BlockPos pos) {
+        if (this.isAtOwnHome(pos)) {
+            return; // food lying around its own nest (spilled stash, leftovers) isn't somewhere to hunt
+        }
         this.lastFoodEventTick = this.tickCount;
         FoodSite site = this.findSiteNear(pos);
         if (site == null) {
@@ -1448,6 +1465,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Forget the least useful places once there are too many
+    // Is this spot right at its own nest or birth nest? Its own stockpile is not a Mr. Hunting Ground.
+    private boolean isAtOwnHome(BlockPos pos) {
+        return (this.nestPos != null && this.nestPos.distSqr(pos) <= OWN_HOME_IGNORE_SQR)
+                || (this.homeNestPos != null && this.homeNestPos.distSqr(pos) <= OWN_HOME_IGNORE_SQR);
+    }
+
     private void trimFoodSites() {
         while (this.foodSites.size() > MAX_FOOD_SITES) {
             FoodSite worst = this.foodSites.getFirst();
@@ -1463,6 +1486,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Takes in another Yukkuri's memories (copies, so the two don't share objects)
     private void mergeFoodMemory(List<FoodSite> others) {
         for (FoodSite other : others) {
+            if (this.isAtOwnHome(other.pos)) {
+                continue;
+            }
             FoodSite mine = this.findSiteNear(other.pos);
             if (mine == null) {
                 this.foodSites.add(other.copy());
