@@ -23,6 +23,7 @@ public class ModCreativeTabs {
                         output.accept(ModItems.YUKKURI_NEST);
                         output.accept(ModItems.ZEHAT);
                         output.accept(ModItems.REIMU_BOW);
+                        output.accept(ModItems.GOHEI);
                         output.accept(ModItems.GRASS_DANGO);
                     })
                     .build());

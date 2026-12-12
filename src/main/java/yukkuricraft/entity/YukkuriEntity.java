@@ -597,11 +597,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // ---- The gohei: details and path particles ----
 
     private static final int TRACE_TICKS = 1200;      // a trace lasts a minute
-    private static final int TRACE_INTERVAL = 10;     // and redraws twice a second
+    private static final int TRACE_INTERVAL = 4;      // and redraws five times a second, so it never flickers
     private static final double TRACE_VIEW_RANGE = 64.0;
-    private static final int TRACE_PARTICLE_BUDGET = 160; // most particles drawn per redraw
-    private static final DustParticleOptions ROUTE_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.25f, 0.25f), 1.0f);
-    private static final DustParticleOptions MAP_DUST = new DustParticleOptions(new Vector3f(0.3f, 0.6f, 1.0f), 0.6f);
+    private static final int TRACE_PARTICLE_BUDGET = 500; // most particles drawn per redraw
+    private static final DustParticleOptions ROUTE_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.1f, 0.1f), 1.8f);
+    private static final DustParticleOptions MAP_DUST = new DustParticleOptions(new Vector3f(0.2f, 0.55f, 1.0f), 1.3f);
+    private static final DustParticleOptions NODE_DUST = new DustParticleOptions(new Vector3f(0.6f, 0.85f, 1.0f), 2.6f);
 
     // Called when a player right-clicks this Yukkuri with a gohei: reads out what it knows, and turns the
     // path display on (or off if it was already on)
@@ -677,34 +678,36 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
 
         int[] budget = {TRACE_PARTICLE_BUDGET};
-        if (this.nestPos != null) {
-            for (int i = 0; i < 4; i++) {
-                traceDot(level, viewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.3 * i, 0), budget);
-            }
-        }
-        if (this.homeNestPos != null) {
-            for (int i = 0; i < 3; i++) {
-                traceDot(level, viewers, ParticleTypes.SOUL_FIRE_FLAME,
-                        Vec3.atCenterOf(this.homeNestPos).add(0, 0.3 * i, 0), budget);
-            }
-        }
-        for (FoodSite site : this.foodSites) {
-            traceDot(level, viewers, ParticleTypes.HAPPY_VILLAGER, Vec3.atCenterOf(site.pos).add(0, 0.5, 0), budget);
-        }
-        for (WaypointMap.Node node : this.waypoints.getNodes()) {
-            Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
-            traceDot(level, viewers, MAP_DUST, from, budget);
-            for (WaypointMap.Node other : node.links) {
-                if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
-                    traceLine(level, viewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 2.0, budget);
-                }
-            }
-        }
         Vec3 previous = this.position().add(0, 0.2, 0);
         for (BlockPos step : this.route) {
             Vec3 next = Vec3.atBottomCenterOf(step).add(0, 0.2, 0);
-            traceLine(level, viewers, ROUTE_DUST, previous, next, 0.5, budget);
+            traceLine(level, viewers, ROUTE_DUST, previous, next, 0.3, budget);
             previous = next;
+        }
+        if (this.nestPos != null) {
+            for (int i = 0; i < 12; i++) { // a tall beam you can spot from far away
+                traceDot(level, viewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.35 * i, 0), budget);
+            }
+        }
+        if (this.homeNestPos != null) {
+            for (int i = 0; i < 10; i++) {
+                traceDot(level, viewers, ParticleTypes.SOUL_FIRE_FLAME,
+                        Vec3.atCenterOf(this.homeNestPos).add(0, 0.35 * i, 0), budget);
+            }
+        }
+        for (FoodSite site : this.foodSites) {
+            for (int i = 0; i < 4; i++) {
+                traceDot(level, viewers, ParticleTypes.HAPPY_VILLAGER, Vec3.atCenterOf(site.pos).add(0, 0.4 * i, 0), budget);
+            }
+        }
+        for (WaypointMap.Node node : this.waypoints.getNodes()) {
+            Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
+            traceDot(level, viewers, NODE_DUST, from.add(0, 0.3, 0), budget);
+            for (WaypointMap.Node other : node.links) {
+                if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
+                    traceLine(level, viewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 0.75, budget);
+                }
+            }
         }
     }
 

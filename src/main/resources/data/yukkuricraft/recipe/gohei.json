@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    { "item": "yukkuricraft:reimu_bow" },
+    { "item": "minecraft:stick" }
+  ],
+  "result": { "id": "yukkuricraft:gohei", "count": 1 }
+}

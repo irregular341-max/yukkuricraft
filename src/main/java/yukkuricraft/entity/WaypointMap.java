@@ -41,6 +41,11 @@ public final class WaypointMap {
         return nodes.size();
     }
 
+    // Every waypoint, for display (read-only)
+    public List<Node> getNodes() {
+        return java.util.Collections.unmodifiableList(nodes);
+    }
+
     public boolean isEmpty() {
         return nodes.isEmpty();
     }

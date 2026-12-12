@@ -24,6 +24,10 @@ public class ModItems {
     public static final Item REIMU_BOW = register("reimu_bow",
             new Item(new Item.Properties().stacksTo(1)));
 
+    // Made from Reimu's Bow and a stick. Right-click a Yukkuri to see its details and paths.
+    public static final Item GOHEI = register("gohei",
+            new GoheiItem(new Item.Properties().stacksTo(1)));
+
     public static final Item YUKKURI_NEST = register("yukkuri_nest",
             new BlockItem(ModBlocks.YUKKURI_NEST, new Item.Properties()));
 
@@ -48,6 +52,7 @@ public class ModItems {
                 .register(entries -> {
                     entries.accept(ZEHAT);
                     entries.accept(REIMU_BOW);
+                    entries.accept(GOHEI);
                 });
     }
 }
