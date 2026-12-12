@@ -38,6 +38,10 @@ public final class ExploredMap {
         return visited.size();
     }
 
+    public void clear() {
+        visited.clear();
+    }
+
     public void markVisited(BlockPos pos, long now) {
         visited.put(key(cellOf(pos.getX()), cellOf(pos.getZ())), now);
         trim();

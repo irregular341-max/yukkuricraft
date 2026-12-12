@@ -1,0 +1,8 @@
+{
+  "gohei.forget": {
+    "subtitle": "subtitles.yukkuricraft.gohei.forget",
+    "sounds": [
+      { "name": "yukkuricraft:bonk", "volume": 1.0 }
+    ]
+  }
+}

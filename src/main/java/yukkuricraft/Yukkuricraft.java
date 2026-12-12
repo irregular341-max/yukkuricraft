@@ -11,6 +11,7 @@ public class Yukkuricraft implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        ModSounds.register();
         ModBlocks.register();
         ModEntities.register();
         ModItems.register();

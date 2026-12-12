@@ -41,6 +41,17 @@ public class NestStash extends SavedData {
         return list == null ? 0 : total(list);
     }
 
+    // Every nest that has something stashed
+    public List<BlockPos> positions() {
+        List<BlockPos> found = new ArrayList<>();
+        for (Map.Entry<Long, List<ItemStack>> entry : stashes.entrySet()) {
+            if (total(entry.getValue()) > 0) {
+                found.add(BlockPos.of(entry.getKey()));
+            }
+        }
+        return found;
+    }
+
     public boolean hasAny(BlockPos nest) {
         return count(nest) > 0;
     }

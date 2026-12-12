@@ -93,7 +93,10 @@ import yukkuricraft.entity.ai.RevisitFoodGoal;
 import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
+import yukkuricraft.ModSounds;
+import yukkuricraft.item.GoheiItem;
 import yukkuricraft.item.ModItems;
+import yukkuricraft.item.TraceMode;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
@@ -157,7 +160,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int PREGNANCY_MIN_HUNGER = 8;       // the pregnancy only advances while at least this well fed
     private static final int PREGNANT_HUNGER_FACTOR = 2;     // a pregnant Yukkuri gets hungry this many times faster
     private static final int OVERDUE_BIRTH_TICKS = 2400;     // gives birth wherever it is if it can't get to the nest
-    private static final int MAX_LITTERS = 2;            // a nest raises at most this many litters at a time
+    public static final int MAX_LITTERS = 2;             // a nest raises at most this many litters at a time
     private static final int POSTPARTUM_TICKS = 6000;        // after the birth it may still eat from the stash
 
     // Carrying: most items in hand. Marisa carries more while she's wearing her hat.
@@ -642,17 +645,20 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.nestPos != null) {
             int residents = getNestOccupants(this.level(), this.nestPos).size();
             player.sendSystemMessage(Component.literal("Nest: " + describePos(this.nestPos, player)
-                    + ", " + residents + " adult(s) living there, " + describeYoung(this.nestPos)
+                    + ", " + residents + " adult(s) living there, " + describeYoung(this.level(), this.nestPos)
                     + ", stash " + countStash(this.level(), this.nestPos) + " items"));
             EasyPlace place = EasyPlace.find(this.level(), this.nestPos);
             player.sendSystemMessage(Component.literal("Easy place: " + place.describe() + ", quality " + place.score()));
+            player.sendSystemMessage(Component.literal("Litters at this nest: " + countLitters(this.level(), this.nestPos)
+                    + " of " + MAX_LITTERS));
         } else {
             player.sendSystemMessage(Component.literal("Nest: none (" + this.whyNoNest() + ")"));
         }
         if (this.homeNestPos != null) {
             player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)
-                    + ", " + describeYoung(this.homeNestPos)));
+                    + ", " + describeYoung(this.level(), this.homeNestPos)));
         }
+        player.sendSystemMessage(Component.literal("Breeding: " + this.breedingStatus()));
         player.sendSystemMessage(Component.literal("Doing: " + this.describeGoals()
                 + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to " + describePos(this.routeTarget, player))));
         if (!this.getMainHandItem().isEmpty()) {
@@ -711,19 +717,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // The living babies born at this nest
-    private List<YukkuriEntity> livingYoung(BlockPos nest) {
-        return this.level().getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
+    private static List<YukkuriEntity> livingYoung(Level level, BlockPos nest) {
+        return level.getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
                 y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos));
     }
 
     // How many litters this nest has going: groups of living babies born together, plus one for a pregnancy
-    private int countLitters(BlockPos nest) {
+    public static int countLitters(Level level, BlockPos nest) {
         Set<Long> litters = new HashSet<>();
-        for (YukkuriEntity baby : this.livingYoung(nest)) {
+        for (YukkuriEntity baby : livingYoung(level, nest)) {
             litters.add(baby.litterId);
         }
         int count = litters.size();
-        for (YukkuriEntity parent : getNestOccupants(this.level(), nest)) {
+        for (YukkuriEntity parent : getNestOccupants(level, nest)) {
             if (parent.pregnant) {
                 count++;
             }
@@ -733,18 +739,75 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // A nest raises at most MAX_LITTERS litters at once. True if this Yukkuri's nest has room for another.
     private boolean nestHasRoomForLitter() {
-        return this.nestPos == null || this.countLitters(this.nestPos) < MAX_LITTERS;
+        return this.nestPos == null || countLitters(this.level(), this.nestPos) < MAX_LITTERS;
     }
 
     // "3 babies (1 newborn)": the living babies born at this nest. Babies are counted against the nest they
     // were born at, and stop counting once they've grown up and settled elsewhere.
-    private String describeYoung(BlockPos nest) {
-        List<YukkuriEntity> young = this.livingYoung(nest);
+    private static String describeYoung(Level level, BlockPos nest) {
+        List<YukkuriEntity> young = livingYoung(level, nest);
         long newborns = young.stream().filter(YukkuriEntity::isNewborn).count();
         String text = young.size() + (young.size() == 1 ? " baby" : " babies");
         text = newborns > 0 ? text + " (" + newborns + " newborn)" : text;
         long litters = young.stream().map(y -> y.litterId).distinct().count();
         return litters > 1 ? text + " in " + litters + " litters" : text;
+    }
+
+    // "2 adults, 3 babies (1 newborn) in 2 litters": who lives at this nest
+    public static String describeFamily(Level level, BlockPos nest) {
+        int adults = getNestOccupants(level, nest).size();
+        return adults + (adults == 1 ? " adult, " : " adults, ") + describeYoung(level, nest);
+    }
+
+    // Why it can't breed right now, or "ready"
+    private String breedingStatus() {
+        if (this.isBaby()) {
+            return "too young";
+        }
+        if (this.isInLove()) {
+            return "courting";
+        }
+        List<String> blockers = new ArrayList<>();
+        if (this.pregnant) {
+            blockers.add("carrying a litter");
+        }
+        if (this.getAge() > 0) {
+            blockers.add("resting after mating (" + this.getAge() / 20 + "s)");
+        }
+        if (!this.isFull()) {
+            blockers.add("not full enough (hunger " + this.hunger + ", needs " + FULL_HUNGER + ")");
+        }
+        if (this.nestPos == null) {
+            blockers.add("no nest");
+        } else {
+            if (!this.hasNestPartner()) {
+                blockers.add("no partner of a different type at its nest");
+            }
+            if (!this.nestHasRoomForLitter()) {
+                blockers.add("its nest has too many little ones to raise");
+            }
+        }
+        return blockers.isEmpty() ? "ready" : String.join("; ", blockers);
+    }
+
+    // Clears everything it has learned about the world: hunting grounds, waypoints, explored areas, nests it gave
+    // up on and the route it was following. It starts finding its way around again from scratch.
+    public void forgetMemory(Player player) {
+        player.sendSystemMessage(Component.literal(capitalize(this.getYukkuriType().getName()) + " forgot "
+                + this.foodSites.size() + " Mr. Hunting Ground(s), " + this.waypoints.size() + " waypoint(s), "
+                + this.explored.size() + " explored area(s) and " + this.abandonedNests.size()
+                + " abandoned nest(s)"));
+        this.foodSites.clear();
+        this.waypoints.clear();
+        this.explored.clear();
+        this.abandonedNests.clear();
+        this.lastWaypoint = null;
+        this.lastReachedWaypoint = null;
+        this.route.clear();
+        this.routeTarget = null;
+        this.homeBlockedSince = -1;
+        this.getNavigation().stop();
+        this.playSound(ModSounds.GOHEI_FORGET, 1.0f, 1.0f);
     }
 
     private static String capitalize(String text) {
@@ -763,49 +826,70 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!(this.level() instanceof ServerLevel level)) {
             return;
         }
-        List<ServerPlayer> viewers = new ArrayList<>();
+        // Each player holding a gohei sees what that gohei is set to show (sneak + right-click in the air cycles it)
+        List<ServerPlayer> routeViewers = new ArrayList<>();
+        List<ServerPlayer> homeViewers = new ArrayList<>();
+        List<ServerPlayer> siteViewers = new ArrayList<>();
+        List<ServerPlayer> mapViewers = new ArrayList<>();
         for (ServerPlayer player : level.players()) {
-            if (player.distanceToSqr(this) <= TRACE_VIEW_RANGE * TRACE_VIEW_RANGE
-                    && (player.getMainHandItem().is(ModItems.GOHEI) || player.getOffhandItem().is(ModItems.GOHEI))) {
-                viewers.add(player);
+            TraceMode mode = GoheiItem.modeOf(player);
+            if (mode == null || player.distanceToSqr(this) > TRACE_VIEW_RANGE * TRACE_VIEW_RANGE) {
+                continue;
             }
-        }
-        if (viewers.isEmpty()) {
-            return;
+            if (mode.showsRoute()) {
+                routeViewers.add(player);
+            }
+            if (mode.showsHomes()) {
+                homeViewers.add(player);
+            }
+            if (mode.showsHuntingGrounds()) {
+                siteViewers.add(player);
+            }
+            if (mode.showsWaypoints()) {
+                mapViewers.add(player);
+            }
         }
 
         int[] budget = {TRACE_PARTICLE_BUDGET};
-        Vec3 previous = this.position().add(0, 0.2, 0);
-        for (BlockPos step : this.route) {
-            Vec3 next = Vec3.atBottomCenterOf(step).add(0, 0.2, 0);
-            traceLine(level, viewers, ROUTE_DUST, previous, next, 0.3, budget);
-            previous = next;
-        }
-        if (this.nestPos != null) {
-            for (BlockPos cell : EasyPlace.find(level, this.nestPos).cells()) { // the easy place around it
-                traceDot(level, viewers, ParticleTypes.WAX_ON, Vec3.atCenterOf(cell), budget);
-            }
-            for (int i = 0; i < 12; i++) { // a tall beam you can spot from far away
-                traceDot(level, viewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.35 * i, 0), budget);
+        if (!routeViewers.isEmpty()) {
+            Vec3 previous = this.position().add(0, 0.2, 0);
+            for (BlockPos step : this.route) {
+                Vec3 next = Vec3.atBottomCenterOf(step).add(0, 0.2, 0);
+                traceLine(level, routeViewers, ROUTE_DUST, previous, next, 0.3, budget);
+                previous = next;
             }
         }
-        if (this.homeNestPos != null) {
-            for (int i = 0; i < 10; i++) {
-                traceDot(level, viewers, ParticleTypes.SOUL_FIRE_FLAME,
-                        Vec3.atCenterOf(this.homeNestPos).add(0, 0.35 * i, 0), budget);
+        if (!homeViewers.isEmpty()) {
+            if (this.nestPos != null) {
+                for (BlockPos cell : EasyPlace.find(level, this.nestPos).cells()) { // the easy place around it
+                    traceDot(level, homeViewers, ParticleTypes.WAX_ON, Vec3.atCenterOf(cell), budget);
+                }
+                for (int i = 0; i < 12; i++) { // a tall beam you can spot from far away
+                    traceDot(level, homeViewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.35 * i, 0), budget);
+                }
+            }
+            if (this.homeNestPos != null) {
+                for (int i = 0; i < 10; i++) {
+                    traceDot(level, homeViewers, ParticleTypes.SOUL_FIRE_FLAME,
+                            Vec3.atCenterOf(this.homeNestPos).add(0, 0.35 * i, 0), budget);
+                }
             }
         }
-        for (FoodSite site : this.foodSites) {
-            for (int i = 0; i < 4; i++) {
-                traceDot(level, viewers, ParticleTypes.HAPPY_VILLAGER, Vec3.atCenterOf(site.pos).add(0, 0.4 * i, 0), budget);
+        if (!siteViewers.isEmpty()) {
+            for (FoodSite site : this.foodSites) {
+                for (int i = 0; i < 4; i++) {
+                    traceDot(level, siteViewers, ParticleTypes.HAPPY_VILLAGER, Vec3.atCenterOf(site.pos).add(0, 0.4 * i, 0), budget);
+                }
             }
         }
-        for (WaypointMap.Node node : this.waypoints.getNodes()) {
-            Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
-            traceDot(level, viewers, NODE_DUST, from.add(0, 0.3, 0), budget);
-            for (WaypointMap.Node other : node.links) {
-                if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
-                    traceLine(level, viewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 0.75, budget);
+        if (!mapViewers.isEmpty()) {
+            for (WaypointMap.Node node : this.waypoints.getNodes()) {
+                Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
+                traceDot(level, mapViewers, NODE_DUST, from.add(0, 0.3, 0), budget);
+                for (WaypointMap.Node other : node.links) {
+                    if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
+                        traceLine(level, mapViewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 0.75, budget);
+                    }
                 }
             }
         }

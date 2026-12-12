@@ -3,12 +3,15 @@ package yukkuricraft.entity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 // An easy place is the physical home of a Yukkuri: the little room it lives in. The nest block (where the food is
@@ -132,6 +135,73 @@ public record EasyPlace(List<BlockPos> cells, List<BlockPos> exits, int score, b
             }
         }
         return deepest;
+    }
+
+    // Why the room scores what it does, line by line: what each face is made of, the openings and the sums
+    public List<String> explain(Level level) {
+        List<String> lines = new ArrayList<>();
+        lines.add("Easy place: " + this.describe() + ", quality " + this.score);
+        if (this.tooOpen) {
+            lines.add("Too big or too open to be a snug room, so only this one cell is rated and every open side scores 0.");
+        }
+        Set<BlockPos> inside = new HashSet<>(this.cells);
+        BlockPos entrance = this.tooOpen || this.exits.isEmpty() ? null : this.exits.getFirst();
+        Map<String, Integer> ceiling = new LinkedHashMap<>();
+        Map<String, Integer> floor = new LinkedHashMap<>();
+        Map<String, Integer> walls = new LinkedHashMap<>();
+        int sum = 0;
+        int faces = 0;
+        for (BlockPos cell : this.cells) {
+            sum += tally(level, ceiling, cell.above()) + tally(level, floor, cell.below());
+            faces += 2;
+            for (Direction dir : Direction.Plane.HORIZONTAL) {
+                BlockPos next = cell.relative(dir);
+                if (!inside.contains(next) && !next.equals(entrance)) {
+                    sum += tally(level, walls, next);
+                    faces++;
+                }
+            }
+        }
+        lines.add("Ceiling: " + join(ceiling));
+        lines.add("Floor: " + join(floor));
+        lines.add("Walls: " + join(walls));
+
+        if (this.exits.isEmpty()) {
+            lines.add("Openings: none. " + (this.tooOpen ? "" : "Nobody can get in, so it scores 0."));
+        } else {
+            StringBuilder where = new StringBuilder();
+            for (BlockPos exit : this.exits) {
+                where.append(where.isEmpty() ? "" : ", ").append(exit.getX()).append(' ').append(exit.getY())
+                        .append(' ').append(exit.getZ());
+            }
+            lines.add("Openings: " + this.exits.size() + " (" + where + ")"
+                    + (this.exits.size() > 1 && !this.tooOpen ? ". Only one is the entrance; the others count as walls with nothing in them." : ""));
+        }
+
+        int base = Math.round(sum * 9.0f / faces);
+        String math = "Faces: average " + (Math.round(sum * 10.0f / faces) / 10.0) + " out of 3 = " + base;
+        if (!this.tooOpen && !this.exits.isEmpty()) {
+            math += ", size bonus +" + SIZE_BONUS[Math.min(this.cells.size(), MAX_CELLS)]
+                    + (this.exits.size() == 1 ? ", one entrance +" + NestQuality.OPENING_BONUS : ", no one-entrance bonus")
+                    + " = " + this.score;
+        }
+        lines.add(math);
+        return lines;
+    }
+
+    // Counts a face under its block name and score, like "Oak Planks (3/3)"; returns its score
+    private static int tally(Level level, Map<String, Integer> into, BlockPos pos) {
+        int value = NestQuality.faceScore(level, pos);
+        BlockState state = level.getBlockState(pos);
+        String name = state.isAir() ? "nothing" : state.getBlock().getName().getString();
+        into.merge(name + " (" + value + "/3)", 1, Integer::sum);
+        return value;
+    }
+
+    private static String join(Map<String, Integer> counts) {
+        List<String> parts = new ArrayList<>();
+        counts.forEach((name, count) -> parts.add(count > 1 ? name + " x" + count : name));
+        return String.join(", ", parts);
     }
 
     // "2x2 room, 4 cells, one entrance"

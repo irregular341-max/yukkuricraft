@@ -61,6 +61,7 @@ public class ModItems {
     }
 
     public static void register() {
+        GoheiItem.registerEvents();
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> giveStarterDough(handler.getPlayer()));
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS)
                 .register(entries -> entries.accept(YUKKURI_NEST));
