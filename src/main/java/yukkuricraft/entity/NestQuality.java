@@ -194,6 +194,7 @@ public final class NestQuality {
         return true;
     }
 
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted") // callers all ask "is it missing?"
     public static boolean isSturdy(Level level, BlockPos pos, Direction face) {
         return level.getBlockState(pos).isFaceSturdy(level, pos, face);
     }
