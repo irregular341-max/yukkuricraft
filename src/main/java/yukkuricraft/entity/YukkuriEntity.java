@@ -186,6 +186,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int BREEDING_COST_PER_BABY = 1;
     private static final int GESTATION_TICKS = 48000;        // 2 in-game days
     private static final int PREGNANCY_MIN_HUNGER = 8;       // the pregnancy only advances while at least this well fed
+    private static final double PREGNANT_SPEED_FACTOR = 0.6; // a pregnant Yukkuri (out hunting for want of a partner) walks this much of its normal speed
+    private static final int HUNTER_ODDS = 3;                 // born hunters to non-hunters: 3 to 1
     private static final int PREGNANT_HUNGER_FACTOR = 2;     // a pregnant Yukkuri gets hungry this many times faster
     private static final int OVERDUE_BIRTH_TICKS = 2400;     // gives birth wherever it is if it can't get to the nest
     public static final int MAX_LITTERS = 2;             // a nest raises at most this many litters at a time
@@ -316,6 +318,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int JOIN_SEARCH_RADIUS = 32;     // how far to look for a nest with a free place
     private static final int NEST_LOOKUP_RADIUS = 48;     // how far to look for a nest's residents
     private static final int NEST_MIN_SPACING = 8;        // nests must be at least this far apart
+    private static final int NEST_SWAP_CHECK_INTERVAL = 200; // a lone adult looks for a better nest to move to this often (a multiple of the nest check)
     private static final int NEST_CHECK_INTERVAL = 40;    // ticks between nest checks (2 seconds)
     private static final double BREEDING_NEST_RADIUS = 6; // both parents must be this close to the nest
 
@@ -368,6 +371,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public enum FeedRole { NONE, KEEPER, PERIODIC }
 
     private FeedRole feedRole = FeedRole.NONE;
+    // Settled at birth, for good: 3 in 4 Yukkuri are born hunters. If its parents die and it is hungry, a hunter
+    // leaves the nest to forage (even a newborn); the rest stay and live off the stash.
+    private boolean bornHunter;
     private boolean orphaned;                 // a baby whose parents have all died: it eats the stash itself
     private boolean pregnant;
     private int gestationTicks;
@@ -388,6 +394,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     @Nullable
     private BlockPos lastDeadEnd;  // the area it most recently couldn't get to, and when
     private long lastDeadEndTime = -1;
+    private boolean wife;                   // took the wife's role when it first got pregnant: keeps house and has the litters
+    private boolean husband;                // lives with a wife, and does the hunting
+    private boolean hasPartnerAtNest = true; // another adult lives at its nest (worked out every nest check)
+    private boolean slowedByPregnancy;       // what its speed was last set for
     private int digFatigue;     // blocks dug since it last got hungrier for it
     private int lastCarryTick;   // when it last picked something up
     @Nullable
@@ -414,6 +424,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public YukkuriEntity(EntityType<? extends Animal> type, Level level) {
         super(type, level);
         // Above 1.0 = always drops on death, whatever killed it, and never damaged
+        this.bornHunter = this.random.nextInt(HUNTER_ODDS + 1) < HUNTER_ODDS; // babies are made by this constructor too
         this.setDropChance(EquipmentSlot.HEAD, 2.0f);
         // Food it's carrying also always drops if it dies
         this.setDropChance(EquipmentSlot.MAINHAND, 2.0f);
@@ -457,6 +468,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.putString("YukkuriType", this.getYukkuriType().getName());
         tag.putString("EyeSet", this.getEyeSet().getName());
         tag.putInt("Hunger", this.hunger);
+        tag.putBoolean("Hunter", this.bornHunter);
+        tag.putBoolean("Wife", this.wife);
         putPos(tag, "Nest", this.nestPos);
         putPos(tag, "Home", this.homeNestPos);
         if (!this.waypoints.isEmpty()) {
@@ -552,6 +565,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
         this.postpartumTicks = tag.getInt("Postpartum");
         this.litterId = tag.getLong("Litter");
+        this.wife = tag.getBoolean("Wife");
+        if (tag.contains("Hunter")) {
+            this.bornHunter = tag.getBoolean("Hunter"); // older saves keep the roll made when they were loaded
+        }
         if (tag.contains("Hunger")) {
             this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
@@ -706,7 +723,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if ((this.tickCount + this.getId()) % MEMORY_TIDY_INTERVAL == 0) {
                 this.tidyMapMemory();
             }
-            if (this.tickCount % EXPLORE_CHECK_INTERVAL == 0 && !this.isNewborn()) {
+            if (this.tickCount % EXPLORE_CHECK_INTERVAL == 0 && !this.staysNearNest()) {
                 this.explored.markVisited(this.blockPosition(), this.level().getGameTime());
             }
             if (this.tickCount % AUTO_BREED_INTERVAL == 0) {
@@ -741,13 +758,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Speed and health follow the life stage. Only touched when the stage changes.
     private void updateStageAttributes() {
         Stage stage = this.getStage();
-        if (stage == this.appliedStage) {
+        if (stage == this.appliedStage && this.pregnant == this.slowedByPregnancy) {
             return;
         }
+        boolean newStage = stage != this.appliedStage;
         this.appliedStage = stage;
+        this.slowedByPregnancy = this.pregnant;
+        double speed = this.pregnant ? stage.speed * PREGNANT_SPEED_FACTOR : stage.speed;
         AttributeInstance movement = this.getAttribute(Attributes.MOVEMENT_SPEED);
-        if (movement != null && movement.getBaseValue() != stage.speed) {
-            movement.setBaseValue(stage.speed);
+        if (movement != null && movement.getBaseValue() != speed) {
+            movement.setBaseValue(speed);
+        }
+        if (!newStage) {
+            return;
         }
         AttributeInstance health = this.getAttribute(Attributes.MAX_HEALTH);
         if (health != null && health.getBaseValue() != stage.health) {
@@ -809,11 +832,17 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.pregnant) {
             int seconds = Math.max(0, this.gestationTicks) / 20;
             say(player, "Pregnant: " + this.litterSize + " expected, due in about "
-                    + seconds + "s");
+                    + seconds + "s" + (this.nestPos != null && !this.hasPartnerAtNest
+                    ? ", no partner left, so it hunts for itself, slowly" : ""));
         } else if (this.postpartumTicks > 0) {
             say(player, "Recovering from giving birth");
         }
 
+        if (this.wife) {
+            say(player, "Role: wife, she has the litters and stays home to look after the little ones");
+        } else if (this.husband) {
+            say(player, "Role: husband, he hunts while his wife looks after the little ones");
+        }
         if (this.nestPos != null) {
             int residents = getNestOccupants(this.level(), this.nestPos).size();
             say(player, "Nest: " + describePos(this.nestPos, player)
@@ -1019,8 +1048,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 if (parent.hunger <= STARVING_HUNGER) {
                     continue;
                 }
-                if (keeper == null || (parent.pregnant && !keeper.pregnant)
-                        || (parent.pregnant == keeper.pregnant && parent.getUUID().compareTo(keeper.getUUID()) < 0)) {
+                if (keeper == null || parent.isBetterKeeperThan(keeper)) {
                     keeper = parent;
                 }
             }
@@ -1030,6 +1058,32 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         } else if (young.stream().anyMatch(y -> y.hunger <= PERIODIC_FEED_HUNGER)) {
             this.feedRole = FeedRole.PERIODIC;
         }
+    }
+
+    // An orphan born a hunter (see bornHunter) that is hungry enough to go out after food
+    public boolean isHuntingOrphan() {
+        return this.bornHunter && this.orphaned && this.isBaby() && this.hunger <= TRIP_HUNGER;
+    }
+
+    // Newborns are kept within a few blocks of the nest and don't map the ground, unless they are orphans out hunting
+    private boolean staysNearNest() {
+        return this.isNewborn() && !this.isHuntingOrphan();
+    }
+
+    // Grown-ups, and orphans that have decided to hunt, go and look for food
+    public boolean canForage() {
+        return !this.isBaby() || this.isHuntingOrphan();
+    }
+
+    // The wife keeps house; failing her (she is starving, or gone), a pregnant one, then the lower id
+    private boolean isBetterKeeperThan(YukkuriEntity other) {
+        if (this.wife != other.wife) {
+            return this.wife;
+        }
+        if (this.pregnant != other.pregnant) {
+            return this.pregnant;
+        }
+        return this.getUUID().compareTo(other.getUUID()) < 0;
     }
 
     public FeedRole getFeedRole() {
@@ -1076,10 +1130,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // What it's doing about food, or why it isn't going for any: the same checks the food goals make
     private String foragingStatus() {
-        if (this.isBaby()) {
-            return "babies don't forage";
+        if (this.isBaby() && !this.isHuntingOrphan()) {
+            return this.orphaned && !this.bornHunter
+                    ? "an orphan that wasn't born a hunter, so it stays and lives off the stash" : "babies don't forage";
         }
-        if (this.nestPos == null) {
+        if (this.getHomePos() == null) {
             return "no nest to come back to, so it doesn't set off";
         }
         if (this.shouldStayHome()) {
@@ -1642,6 +1697,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             NestStash.get(serverLevel).markInhabited(home); // tells NestUpkeep someone still lives there
         }
         this.updateFeeding(level);
+        List<YukkuriEntity> household = this.nestPos == null ? List.of() : getNestOccupants(level, this.nestPos);
+        this.hasPartnerAtNest = household.size() > 1;
+        this.husband = !this.wife && household.stream().anyMatch(other -> other != this && other.wife);
         if (this.nestPos == null) {
             if (!this.isBaby()) {
                 this.trySettle();
@@ -1674,6 +1732,60 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 return;
             }
         }
+        if (this.tickCount % NEST_SWAP_CHECK_INTERVAL == 0) {
+            this.considerMovingNests();
+        }
+    }
+
+    // A lone adult that finds another lone adult of a different type living in a nest of its own: the two would
+    // rather be a pair, so one moves in with the other and the old home is abandoned.
+    //  - Neither has little ones: whoever has the worse nest moves into the better one (a tie: this one moves).
+    //  - One has little ones: that parent leaves them, and moves into the nest of the one without.
+    //  - Both have little ones: nobody leaves.
+    // A pregnant Yukkuri never moves, since the litter is born at its nest.
+    private void considerMovingNests() {
+        Level level = this.level();
+        BlockPos mine = this.nestPos;
+        if (this.isBaby() || mine == null || this.pregnant || getNestOccupants(level, mine).size() != 1) {
+            return;
+        }
+        List<YukkuriEntity> others = level.getEntitiesOfClass(YukkuriEntity.class,
+                this.getBoundingBox().inflate(JOIN_SEARCH_RADIUS),
+                y -> y != this && !y.isBaby() && y.nestPos != null && !y.nestPos.equals(mine)
+                        && y.getYukkuriType() != this.getYukkuriType());
+        others.sort(Comparator.comparingDouble(this::distanceToSqr));
+        int myYoung = livingYoung(level, mine).size();
+        for (YukkuriEntity other : others) {
+            BlockPos theirs = other.nestPos;
+            if (getNestOccupants(level, theirs).size() != 1) {
+                continue; // not alone
+            }
+            int theirYoung = livingYoung(level, theirs).size();
+            if (myYoung > 0 && theirYoung > 0) {
+                continue; // both have little ones to look after
+            }
+            YukkuriEntity mover = myYoung > 0 ? this
+                    : theirYoung > 0 ? other
+                    : NestQuality.bestScore(level, theirs) >= NestQuality.bestScore(level, mine) ? this : other;
+            BlockPos destination = mover == this ? theirs : mine;
+            if (!mover.pregnant && !mover.isAbandoned(destination)) {
+                mover.moveToNest(destination);
+                return;
+            }
+        }
+    }
+
+    // Leaves its nest for another one: the old one is abandoned (whatever little ones are left there are on their own)
+    private void moveToNest(BlockPos destination) {
+        if (this.nestPos != null) {
+            this.abandonedNests.put(this.nestPos.immutable(), this.level().getGameTime() + ABANDONED_MEMORY_TICKS);
+        }
+        this.setNestPos(destination);
+        this.homeBlockedSince = -1;
+        this.stashCheckTick = this.tickCount - STASH_CHECK_INTERVAL;
+        this.route.clear();
+        this.routeTarget = null;
+        this.getNavigation().stop();
     }
 
     // ---- Food collecting and the nest stash ----
@@ -1691,6 +1803,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             return this.orphaned; // otherwise a parent feeds it (see FeedYoungGoal)
         }
         return this.isNightTime() || this.isRainyWeather() || this.foodSearchFailed()
+                || (this.feedRole == FeedRole.KEEPER && this.hunger <= TRIP_HUNGER) // the wife eats what the husband brings
                 || this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
     }
 
@@ -1915,8 +2028,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!(mate instanceof YukkuriEntity other)) {
             return;
         }
-        YukkuriEntity mother = this.random.nextBoolean() ? this : other;
+        // The first of a pair to get pregnant becomes the wife, and from then on she is the one who has the litters and
+        // keeps house. If only one of them is already a wife, it is her; the other is the husband.
+        YukkuriEntity mother = this.wife != other.wife ? (this.wife ? this : other)
+                : this.random.nextBoolean() ? this : other;
         YukkuriEntity father = mother == this ? other : this;
+        mother.wife = true;
+        father.wife = false;
 
         mother.pregnant = true;
         mother.gestationTicks = GESTATION_TICKS;
@@ -2070,7 +2188,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // Only newborns are kept near the nest they were born at
     public boolean isLeashed() {
-        return this.isNewborn() && this.homeNestPos != null;
+        return this.staysNearNest() && this.homeNestPos != null;
     }
 
     // The nest this Yukkuri was born at, until it settles at one of its own
@@ -2154,7 +2272,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // A hunting ground is a waypoint too: when it is standing at one, it makes sure there is a waypoint right on
     // the spot, joined to the waypoints it just walked along, so routes can lead straight to the ground
     public void anchorSite(FoodSite site) {
-        if (this.isNewborn() || this.distanceToSqr(Vec3.atBottomCenterOf(site.pos)) > ANCHOR_NEAR_SQR
+        if (this.staysNearNest() || this.distanceToSqr(Vec3.atBottomCenterOf(site.pos)) > ANCHOR_NEAR_SQR
                 || !this.isTrulyNear(site.pos)) {
             return; // not at it, or not on its side of a wall
         }
@@ -2240,7 +2358,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Does this Yukkuri want to go and get food? Hungry enough, or full and fetching food for the nest stash.
     // Needs a nest to come back to.
     public boolean needsFood() {
-        if (this.isBaby() || this.nestPos == null || this.shouldStayHome()) {
+        if (!this.canForage() || this.getHomePos() == null || this.shouldStayHome()) {
             return false;
         }
         if (this.hunger <= TRIP_HUNGER) {
@@ -2509,7 +2627,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // lands near an old one reuses it, but only if it's really the same place (see isTrulyNear), so paths that
     // cross or pass close join up and make shortcuts, and corridors either side of a wall stay separate.
     private void updateWaypoints() {
-        if (this.isNewborn()) {
+        if (this.staysNearNest()) {
             return;
         }
         long now = this.level().getGameTime();
@@ -2852,8 +2970,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // waits at the nest, or it is the parent who stays home to feed the little ones. GoHomeGoal brings them home, and they stay there.
     public boolean mustBeHome() {
         BlockPos home = this.getHomePos();
-        return home != null && (this.isNightTime() || (this.pregnant && this.nestPos != null)
-                || this.feedRole == FeedRole.KEEPER);
+        return home != null && (this.isNightTime() || this.mustWaitAtNest() || this.feedRole == FeedRole.KEEPER);
+    }
+
+    // A pregnant Yukkuri waits at the nest while its partner brings the food. With no partner left (it died, or moved
+    // away) it has to hunt for itself, slowly (see updateStageAttributes), and only goes home once the litter is due.
+    private boolean mustWaitAtNest() {
+        return this.pregnant && this.nestPos != null && (this.hasPartnerAtNest || this.gestationTicks <= 0);
     }
 
     // Stay where you are: it's raining, or it must be at home. The optional trips (foraging, collecting,

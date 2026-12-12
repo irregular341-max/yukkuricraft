@@ -97,7 +97,7 @@ public class DigThroughGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (mob.isBaby() || mob.tickCount < nextSearchTick || !mob.canGrief() || mob.getHunger() < MIN_HUNGER) {
+        if (!mob.canForage() || mob.tickCount < nextSearchTick || !mob.canGrief() || mob.getHunger() < MIN_HUNGER) {
             return false;
         }
         nextSearchTick = mob.tickCount + (forHome ? HOME_SEARCH_INTERVAL : SEARCH_INTERVAL) + mob.getRandom().nextInt(20);
