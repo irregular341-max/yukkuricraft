@@ -3,15 +3,17 @@
 	"id": "yukkuricraft",
 	"version": "${version}",
 	"name": "YukkuriCraft",
-	"description": "This is an example description! Tell everyone what your mod is about!",
+	"description": "Yukkuri in Minecraft? Marisa and Reimu Yukkuri forage for food, have little ones, not much else but its a start! Use at your own discression.",
 	"authors": [
-		"Me!"
+		"irregular-max"
 	],
 	"contact": {
-		"homepage": "https://fabricmc.net/",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
+		"homepage": "https://github.com/irregular341-max/yukkuricraft",
+		"sources": "https://github.com/irregular341-max/yukkuricraft",
+		"issues": "https://github.com/irregular341-max/yukkuricraft/issues"
+
 	},
-	"license": "CC0-1.0",
+	"license": "MIT",
 	"icon": "assets/yukkuricraft/icon.png",
 	"environment": "*",
 	"entrypoints": {
@@ -34,6 +36,6 @@
 		"minecraft": "~1.21.1",
 		"java": ">=21",
 		"fabric-api": "*",
-		"geckolib": "*"
+		"geckolib": ">=4.7"
 	}
 }
