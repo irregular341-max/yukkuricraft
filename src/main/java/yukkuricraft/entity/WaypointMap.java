@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 // A Yukkuri's memory of the ground it has walked: a graph of waypoints (landmarks a few blocks apart) joined by
 // links that it really walked along. To get somewhere it knows, it finds the shortest chain of waypoints and
@@ -22,6 +23,8 @@ public final class WaypointMap {
         public final BlockPos pos;
         public final Set<Node> links = new HashSet<>();
         public long lastUsed;
+        public int failures;   // times the Yukkuri couldn't get to it; too many and it's forgotten
+        public int avoidUntil; // after a failure it's skipped until this tick (the owner's tick count)
 
         private Node(BlockPos pos, long lastUsed) {
             this.pos = pos;
@@ -60,11 +63,11 @@ public final class WaypointMap {
         return best;
     }
 
-    // The closest few waypoints within range, nearest first
-    public List<Node> nearby(BlockPos pos, double maxDistanceSqr, int limit) {
+    // The closest few waypoints within range, nearest first, leaving out any that are being avoided
+    public List<Node> nearby(BlockPos pos, double maxDistanceSqr, int limit, int nowTick) {
         List<Node> result = new ArrayList<>();
         for (Node node : nodes) {
-            if (node.pos.distSqr(pos) <= maxDistanceSqr) {
+            if (node.pos.distSqr(pos) <= maxDistanceSqr && node.avoidUntil <= nowTick) {
                 result.add(node);
             }
         }
@@ -72,12 +75,15 @@ public final class WaypointMap {
         return result.size() > limit ? new ArrayList<>(result.subList(0, limit)) : result;
     }
 
-    // Reuses a waypoint that's already close by, or makes a new one
-    public Node addOrMerge(BlockPos pos, long now) {
-        Node near = nearest(pos, MERGE_RADIUS_SQR);
-        if (near != null) {
-            near.lastUsed = now;
-            return near;
+    // Reuses a waypoint that's already close by AND is really the same place, or makes a new one.
+    // `sameSpot` is what makes mazes work: two waypoints on either side of a wall are close together but
+    // aren't the same place, so they must not be merged.
+    public Node addOrMerge(BlockPos pos, long now, BiPredicate<BlockPos, BlockPos> sameSpot) {
+        for (Node candidate : nearby(pos, MERGE_RADIUS_SQR, 4, Integer.MAX_VALUE)) {
+            if (sameSpot.test(candidate.pos, pos)) {
+                candidate.lastUsed = now;
+                return candidate;
+            }
         }
         return add(pos, now);
     }
@@ -93,6 +99,12 @@ public final class WaypointMap {
             a.links.add(b);
             b.links.add(a);
         }
+    }
+
+    // Cuts the link between two waypoints (it turned out not to be walkable) without forgetting either of them
+    public void unlink(Node a, Node b) {
+        a.links.remove(b);
+        b.links.remove(a);
     }
 
     public void remove(Node node) {
@@ -128,7 +140,7 @@ public final class WaypointMap {
     // The shortest chain of waypoints from one to the other (by walking distance along the links),
     // or null if they aren't connected
     @Nullable
-    public List<BlockPos> route(Node from, Node to) {
+    public List<BlockPos> route(Node from, Node to, int nowTick) {
         record Entry(Node node, double distance) {
         }
         Map<Node, Double> best = new HashMap<>();
@@ -146,6 +158,9 @@ public final class WaypointMap {
                 break;
             }
             for (Node next : entry.node().links) {
+                if (next.avoidUntil > nowTick && next != to) {
+                    continue; // it failed recently: route around it if there's another way
+                }
                 double distance = entry.distance() + Math.sqrt(entry.node().pos.distSqr(next.pos));
                 if (distance < best.getOrDefault(next, Double.MAX_VALUE)) {
                     best.put(next, distance);
@@ -166,10 +181,10 @@ public final class WaypointMap {
 
     // Takes in another Yukkuri's map. Waypoints that land close to ones already here merge with them,
     // which joins the two maps up where they overlap.
-    public void mergeFrom(WaypointMap other, long now, BlockPos... keep) {
+    public void mergeFrom(WaypointMap other, long now, BiPredicate<BlockPos, BlockPos> sameSpot, BlockPos... keep) {
         Map<Node, Node> mapped = new HashMap<>();
         for (Node theirs : other.nodes) {
-            mapped.put(theirs, addOrMerge(theirs.pos, now));
+            mapped.put(theirs, addOrMerge(theirs.pos, now, sameSpot));
         }
         for (Node theirs : other.nodes) {
             for (Node linked : theirs.links) {

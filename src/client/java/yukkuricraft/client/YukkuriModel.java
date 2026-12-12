@@ -8,17 +8,19 @@ import yukkuricraft.entity.YukkuriEntity;
 // Picks model, texture and animation files for the mob's current life stage.
 public class YukkuriModel extends GeoModel<YukkuriEntity> {
     private record StageFiles(ResourceLocation model, ResourceLocation texture, ResourceLocation animations) {
-        static StageFiles of(String name) {
+        // modelName/textureName/animationFile are file names in geo/entity, textures/entity, animations/entity
+        static StageFiles of(String modelName, String textureName, String animationFile) {
             return new StageFiles(
-                    id("geo/entity/" + name + ".geo.json"),
-                    id("textures/entity/" + name + ".png"),
-                    id("animations/entity/" + name + ".animation.json"));
+                    id("geo/entity/" + modelName + ".geo.json"),
+                    id("textures/entity/" + textureName + ".png"),
+                    id("animations/entity/" + animationFile));
         }
     }
 
-    private static final StageFiles PAKOKURI = StageFiles.of("pakokuri"); // newborn
-    private static final StageFiles PKOKURI = StageFiles.of("pkokuri");   // baby
-    private static final StageFiles YUKKURI = StageFiles.of("pkuri");   // adult
+    // One line per life stage: model, texture, animation file. Change a name here if you rename a file.
+    private static final StageFiles PAKOKURI = StageFiles.of("akokuri_base", "akokuri_base", "akokuri.animation.json"); // newborn
+    private static final StageFiles PKOKURI = StageFiles.of("kokuri_base", "kokuri_base", "kokuri.animation.json");     // baby
+    private static final StageFiles YUKKURI = StageFiles.of("yukuri_base", "yukuri_base", "yukuri.animation.json");     // adult
 
     private static ResourceLocation id(String path) {
         return ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, path);

@@ -14,6 +14,7 @@ public class YukkuriRenderer extends GeoEntityRenderer<YukkuriEntity> {
         super(ctx, new YukkuriModel());
         this.shadowRadius = YUKKURI_SHADOW;
         addRenderLayer(new YukkuriAccessoryLayer(this));
+        addRenderLayer(new YukkuriEyesLayer(this));
     }
 
     @Override

@@ -43,6 +43,7 @@ import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -54,12 +55,15 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.ServerLevelAccessor;
 import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
 import software.bernie.geckolib.animation.AnimatableManager;
@@ -92,8 +96,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final float RAIN_DAMAGE = 1.0f;
 
     // Newborn (Pakokuri) while age is below this: the first 6000 ticks = 5 minutes of babyhood
-    private static final int NEWBORN_AGE_THRESHOLD = -36000;
-    private static final float NEWBORN_HITBOX_SCALE = 0.25f; // vanilla babies are 0.5
+    private static final int NEWBORN_AGE_THRESHOLD = -18000;
+    private static final float NEWBORN_HITBOX_SCALE = 0.3f; // vanilla babies are 0.5
 
     // Base movement speed for each stage (vanilla pig = 0.25, cow = 0.2)
     private static final double PAKOKURI_SPEED = 0.1;
@@ -176,6 +180,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int ROUTE_REPLAN_TICKS = 100;         // plan the route again this often
     private static final double ROUTE_START_RADIUS_SQR = 576.0; // look for a waypoint to start from within 24 blocks
     private static final double ROUTE_TARGET_RADIUS_SQR = 64.0; // and one within 8 blocks of the destination
+    private static final double WAYPOINT_MERGE_SQR = 25.0;     // a waypoint within 5 blocks may be the same place...
+    private static final double MAZE_DETOUR_FACTOR = 2.0;      // ...but only if the walk to it isn't much longer than
+    private static final double MAZE_DETOUR_SLACK = 3.0;       //    the straight line (a wall in between means a long walk)
+    private static final int REJECT_CACHE_TICKS = 60;          // don't re-check a waypoint it just ruled out
+    private static final int NODE_AVOID_TICKS = 600;           // a waypoint it couldn't reach is skipped this long
+    private static final int MAX_NODE_FAILURES = 3;            // ...and forgotten after this many failures
+    private static final int ROUTE_START_CANDIDATES = 5;       // waypoints to compare when choosing where to start
     private static final double HOME_CLOSE_SQR = 16.0;         // within 4 blocks of home it just walks there directly
 
     // Exploring: which cells of the world it has been to, and for how long that counts
@@ -228,6 +239,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     @Nullable
     private BlockPos routeTarget;
     private int nextRoutePlanTick;
+    @Nullable
+    private BlockPos lastReachedWaypoint;                      // the last waypoint of the route it got to
+    // Waypoints that are close by but not really the same place (across a wall), and until when to ignore them
+    private final Map<WaypointMap.Node, Integer> rejectedWaypoints = new HashMap<>();
 
     // Places food was found (by this Yukkuri or its mate). Saved with the entity.
     private final List<FoodSite> foodSites = new ArrayList<>();
@@ -238,7 +253,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private int gestationTicks;
     private int litterSize;
     @Nullable
+    private static final float EYE_MUTATION_CHANCE = 0.05f;
     private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
+    private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
     private int postpartumTicks;
 
     private int lastCarryTick;   // when it last picked something up
@@ -249,6 +266,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // Which kind of Yukkuri this is (Marisa, Reimu, ...), synced so the client can draw its hair
     private static final EntityDataAccessor<Integer> TYPE =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+
+    // Which eye look this Yukkuri has, synced so the client can draw it
+    private static final EntityDataAccessor<Integer> EYES =
             SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
 
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
@@ -272,6 +293,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.entityData.set(TYPE, type.ordinal());
     }
 
+    public EyeSet getEyeSet() {
+        return EyeSet.byId(this.entityData.get(EYES));
+    }
+
+    public void setEyeSet(EyeSet eyes) {
+        this.entityData.set(EYES, eyes.ordinal());
+    }
+
     // True only for Ze Hat (used for rain protection)
     public boolean isWearingHat() {
         return this.getItemBySlot(EquipmentSlot.HEAD).is(ModItems.ZEHAT);
@@ -289,6 +318,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
         tag.putString("YukkuriType", this.getYukkuriType().getName());
+        tag.putString("EyeSet", this.getEyeSet().getName());
         tag.putInt("Hunger", this.hunger);
         if (this.nestPos != null) {
             tag.putInt("NestX", this.nestPos.getX());
@@ -322,6 +352,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (this.pregnancyPartnerType != null) {
                 tag.putString("PartnerType", this.pregnancyPartnerType.getName());
             }
+            if (this.pregnancyPartnerEyes != null) {
+                tag.putString("PartnerEyes", this.pregnancyPartnerEyes.getName());
+            }
         }
         tag.putInt("Postpartum", this.postpartumTicks);
     }
@@ -331,6 +364,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         super.readAdditionalSaveData(tag);
         if (tag.contains("YukkuriType")) {
             this.setYukkuriType(YukkuriType.byName(tag.getString("YukkuriType")));
+        }
+        if (tag.contains("EyeSet")) {
+            this.setEyeSet(EyeSet.byName(tag.getString("EyeSet")));
         }
         if (tag.contains("NestX")) {
             this.nestPos = new BlockPos(tag.getInt("NestX"), tag.getInt("NestY"), tag.getInt("NestZ"));
@@ -352,6 +388,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.litterSize = tag.getInt("LitterSize");
         this.pregnancyPartnerType = tag.contains("PartnerType")
                 ? YukkuriType.byName(tag.getString("PartnerType")) : null;
+        this.pregnancyPartnerEyes = tag.contains("PartnerEyes")
+                ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
         this.postpartumTicks = tag.getInt("Postpartum");
         if (tag.contains("Hunger")) {
             this.hunger = Math.max(0, Math.min(MAX_HUNGER, tag.getInt("Hunger")));
@@ -365,6 +403,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                                         MobSpawnType spawnType, @Nullable SpawnGroupData groupData) {
         SpawnGroupData data = super.finalizeSpawn(level, difficulty, spawnType, groupData);
         this.setYukkuriType(YukkuriType.random(level.getRandom()));
+        this.setEyeSet(EyeSet.random(level.getRandom()));
         this.putOnAccessory();
         return data;
     }
@@ -381,6 +420,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         super.defineSynchedData(builder);
         builder.define(NEWBORN, false);
         builder.define(TYPE, YukkuriType.MARISA.ordinal());
+        builder.define(EYES, EyeSet.BASIC_EYES.ordinal());
     }
 
     public boolean isNewborn() {
@@ -847,6 +887,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         mother.gestationTicks = GESTATION_TICKS;
         mother.litterSize = rollLitterSize(this.random);
         mother.pregnancyPartnerType = father.getYukkuriType();
+        mother.pregnancyPartnerEyes = father.getEyeSet();
 
         mother.hunger = Math.max(0, mother.hunger - BREEDING_COST_BASE);
         father.hunger = Math.max(0, father.hunger - BREEDING_COST_BASE);
@@ -900,10 +941,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
         BlockPos at = this.nestPos != null ? this.nestPos : this.blockPosition();
         YukkuriType otherType = this.pregnancyPartnerType != null ? this.pregnancyPartnerType : this.getYukkuriType();
+        EyeSet otherEyes = this.pregnancyPartnerEyes != null ? this.pregnancyPartnerEyes : this.getEyeSet();
         int litter = Math.max(1, this.litterSize);
 
         for (int i = 0; i < litter; i++) {
-            YukkuriEntity baby = this.createBaby(level, this.getYukkuriType(), otherType, this.nestPos);
+            YukkuriEntity baby = this.createBaby(level, this.getYukkuriType(), otherType,
+                    this.getEyeSet(), otherEyes, this.nestPos);
             if (baby != null) {
                 baby.moveTo(at.getX() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, at.getY(),
                         at.getZ() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, 0.0f, 0.0f);
@@ -915,6 +958,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.pregnant = false;
         this.litterSize = 0;
         this.pregnancyPartnerType = null;
+        this.pregnancyPartnerEyes = null;
         this.gestationTicks = 0;
         this.postpartumTicks = POSTPARTUM_TICKS;
         level.broadcastEntityEvent(this, (byte) 18);
@@ -924,13 +968,17 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // A baby with one parent's type or the other's, born at (and remembering) the given nest
     @Nullable
     private YukkuriEntity createBaby(ServerLevel level, YukkuriType typeA, YukkuriType typeB,
-                                     @Nullable BlockPos home) {
+                                     EyeSet eyesA, EyeSet eyesB, @Nullable BlockPos home) {
         YukkuriEntity baby = ModEntities.YUKKURI.create(level);
         if (baby == null) {
             return null;
         }
         baby.setBaby(true);
         baby.setYukkuriType(this.random.nextBoolean() ? typeA : typeB);
+        // One parent's eyes, with a small chance of a random look (a mutation)
+        baby.setEyeSet(this.random.nextFloat() < EYE_MUTATION_CHANCE
+                ? EyeSet.random(this.random)
+                : (this.random.nextBoolean() ? eyesA : eyesB));
         baby.homeNestPos = home;
         baby.putOnAccessory();
         return baby;
@@ -1224,14 +1272,61 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return null;
     }
 
+    // ---- Telling places apart (this is what lets them cope with mazes) ----
+
+    // Steps in the walking route to a spot, or -1 if there's no route
+    private int walkDistance(BlockPos pos, int accuracy) {
+        Path path = this.getNavigation().createPath(pos, accuracy);
+        return (path != null && path.canReach()) ? path.getNodeCount() : -1;
+    }
+
+    // Is there nothing solid between two spots?
+    private boolean hasClearLine(BlockPos a, BlockPos b) {
+        Level level = this.level();
+        if (!level.hasChunkAt(a) || !level.hasChunkAt(b)) {
+            return false; // never reach into chunks that aren't loaded
+        }
+        Vec3 from = Vec3.atBottomCenterOf(a).add(0.0, 0.3, 0.0);
+        Vec3 to = Vec3.atBottomCenterOf(b).add(0.0, 0.3, 0.0);
+        return level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE, this)).getType() == HitResult.Type.MISS;
+    }
+
+    // Used when merging two Yukkuri's maps (no walking involved): the same place if they're at about the same
+    // height and there's no wall between them
+    private boolean isSameSpot(BlockPos a, BlockPos b) {
+        return Math.abs(a.getY() - b.getY()) <= 2 && this.hasClearLine(a, b);
+    }
+
+    // Is this spot really where the Yukkuri is? Close together isn't enough: the next corridor of a maze is a
+    // few blocks away through a wall, but a long way round, so it's a different place.
+    private boolean isTrulyNear(BlockPos pos) {
+        int steps = this.walkDistance(pos, 1);
+        if (steps < 0) {
+            return false;
+        }
+        double straight = Math.sqrt(this.blockPosition().distSqr(pos));
+        return steps <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK;
+    }
+
+    private static double routeLength(List<BlockPos> path) {
+        double total = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            total += Math.sqrt(path.get(i - 1).distSqr(path.get(i)));
+        }
+        return total;
+    }
+
     // Takes in another Yukkuri's waypoints and explored areas
     private void mergeMapMemory(YukkuriEntity other) {
-        this.waypoints.mergeFrom(other.waypoints, this.level().getGameTime(), this.getHomePos(), this.blockPosition());
+        this.waypoints.mergeFrom(other.waypoints, this.level().getGameTime(), this::isSameSpot,
+                this.getHomePos(), this.blockPosition());
         this.explored.mergeFrom(other.explored);
     }
 
     // Remembers the ground it walks: a waypoint every few blocks, linked to the one before. A waypoint that
-    // lands near an old one reuses it, so paths that cross or pass close join up and make shortcuts.
+    // lands near an old one reuses it, but only if it's really the same place (see isTrulyNear), so paths that
+    // cross or pass close join up and make shortcuts, and corridors either side of a wall stay separate.
     private void updateWaypoints() {
         if (this.isNewborn()) {
             return;
@@ -1239,7 +1334,26 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         long now = this.level().getGameTime();
         BlockPos here = this.blockPosition();
 
-        WaypointMap.Node near = this.waypoints.nearest(here, 25.0);
+        WaypointMap.Node near = null;
+        for (WaypointMap.Node candidate : this.waypoints.nearby(here, WAYPOINT_MERGE_SQR, 4, this.tickCount)) {
+            if (candidate == this.lastWaypoint) {
+                near = candidate;
+                break;
+            }
+            Integer rejectedUntil = this.rejectedWaypoints.get(candidate);
+            if (rejectedUntil != null && rejectedUntil > this.tickCount) {
+                continue;
+            }
+            if (this.isTrulyNear(candidate.pos)) {
+                near = candidate;
+                break;
+            }
+            if (this.rejectedWaypoints.size() > 32) {
+                this.rejectedWaypoints.clear();
+            }
+            this.rejectedWaypoints.put(candidate, this.tickCount + REJECT_CACHE_TICKS);
+        }
+
         if (near != null) {
             near.lastUsed = now;
             if (this.lastWaypoint != null && this.lastWaypoint != near
@@ -1258,31 +1372,60 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
     }
 
-    // Plans a route to somewhere it has been: from a waypoint it can walk to, along the links, to the waypoint
-    // nearest the destination. Leaves the route empty if there isn't one.
+    // Plans a route to somewhere it has been. It picks the waypoint to head for (near the destination, with a clear
+    // line to it, not one on the far side of a wall) and the one to start from by the shortest total trip: the
+    // real walk to it plus the route along the links from it. Leaves the route empty if there isn't one.
     private void planRoute(BlockPos target) {
         this.route.clear();
         this.routeTarget = target;
+        this.lastReachedWaypoint = null;
         this.nextRoutePlanTick = this.tickCount + ROUTE_REPLAN_TICKS;
 
-        WaypointMap.Node end = this.waypoints.nearest(target, ROUTE_TARGET_RADIUS_SQR);
-        if (end == null) {
-            return;
-        }
-        for (WaypointMap.Node start : this.waypoints.nearby(this.blockPosition(), ROUTE_START_RADIUS_SQR, 4)) {
-            if (!this.canWalkTo(start.pos, 2)) {
-                continue;
-            }
-            List<BlockPos> path = this.waypoints.route(start, end);
-            if (path != null) {
-                this.route.addAll(path);
+        List<WaypointMap.Node> endCandidates =
+                this.waypoints.nearby(target, ROUTE_TARGET_RADIUS_SQR, 4, this.tickCount);
+        WaypointMap.Node end = null;
+        for (WaypointMap.Node candidate : endCandidates) {
+            if (this.hasClearLine(candidate.pos, target)) {
+                end = candidate;
                 break;
             }
         }
-        // If the second waypoint is already within easy reach, there's no need to go to the first
-        if (this.route.size() >= 2 && this.canWalkTo(this.route.get(1), 2)
-                && this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(1))) <= WAYPOINT_LINK_MAX_SQR) {
-            this.route.remove(0);
+        if (end == null && !endCandidates.isEmpty()) {
+            end = endCandidates.get(0);
+        }
+        if (end == null) {
+            return;
+        }
+
+        List<BlockPos> bestPath = null;
+        double bestTotal = Double.MAX_VALUE;
+        for (WaypointMap.Node start : this.waypoints.nearby(this.blockPosition(), ROUTE_START_RADIUS_SQR,
+                ROUTE_START_CANDIDATES, this.tickCount)) {
+            int walk = this.walkDistance(start.pos, 2);
+            if (walk < 0) {
+                continue; // can't get to that one from here (it may be behind a wall)
+            }
+            List<BlockPos> path = this.waypoints.route(start, end, this.tickCount);
+            if (path == null) {
+                continue;
+            }
+            double total = walk + routeLength(path);
+            if (total < bestTotal) {
+                bestTotal = total;
+                bestPath = path;
+            }
+        }
+        if (bestPath != null) {
+            this.route.addAll(bestPath);
+        }
+
+        // If the second waypoint is genuinely close by (not a long way round), skip the first
+        if (this.route.size() >= 2) {
+            int walk = this.walkDistance(this.route.get(1), 2);
+            double straight = Math.sqrt(this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(1))));
+            if (walk >= 0 && straight <= 16.0 && walk <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK) {
+                this.route.remove(0);
+            }
         }
     }
 
@@ -1297,25 +1440,47 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
         while (!this.route.isEmpty()
                 && this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(0))) <= WAYPOINT_REACHED_SQR) {
-            this.route.remove(0); // reached it: on to the next one
+            BlockPos reached = this.route.remove(0); // reached it: on to the next one
+            this.lastReachedWaypoint = reached;
+            WaypointMap.Node node = this.waypoints.nearest(reached, 1.0);
+            if (node != null) {
+                node.failures = 0;
+            }
         }
         if (this.route.isEmpty()) {
             return false;
         }
         BlockPos next = this.route.get(0);
         if (!this.walkTo(next.getX() + 0.5, next.getY(), next.getZ() + 0.5, speed, 2)) {
-            // It can't get to this waypoint (the world changed, or it was a bad one): forget it and plan again
-            WaypointMap.Node bad = this.waypoints.nearest(next, 1.0);
-            if (bad != null) {
-                if (bad == this.lastWaypoint) {
-                    this.lastWaypoint = null;
-                }
-                this.waypoints.remove(bad);
-            }
-            this.route.clear();
-            this.nextRoutePlanTick = 0;
+            this.handleBlockedWaypoint(next);
         }
         return true;
+    }
+
+    // It can't get to the next waypoint. If it was standing at the one before, the link between them is wrong
+    // (for example it joined two sides of a wall): cut that link and keep both waypoints. Otherwise mark the
+    // waypoint as one to avoid for a while, and forget it if it keeps failing.
+    private void handleBlockedWaypoint(BlockPos next) {
+        WaypointMap.Node bad = this.waypoints.nearest(next, 1.0);
+        WaypointMap.Node from = this.lastReachedWaypoint != null
+                ? this.waypoints.nearest(this.lastReachedWaypoint, 1.0) : null;
+        if (bad != null) {
+            if (from != null && from != bad && from.links.contains(bad)) {
+                this.waypoints.unlink(from, bad);
+            } else {
+                bad.failures++;
+                bad.avoidUntil = this.tickCount + NODE_AVOID_TICKS;
+                if (bad.failures >= MAX_NODE_FAILURES) {
+                    if (bad == this.lastWaypoint) {
+                        this.lastWaypoint = null;
+                    }
+                    this.waypoints.remove(bad);
+                }
+            }
+        }
+        this.route.clear();
+        this.lastReachedWaypoint = null;
+        this.nextRoutePlanTick = 0; // plan again right away
     }
 
     // The way home: along the waypoints it knows. False when it's already close, or has no known route.
@@ -1491,7 +1656,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         // Used when a baby is made without a pregnancy (a spawn egg used on an adult)
         YukkuriType otherType = otherParent instanceof YukkuriEntity other
                 ? other.getYukkuriType() : this.getYukkuriType();
-        return this.createBaby(level, this.getYukkuriType(), otherType, this.nestPos);
+        EyeSet otherEyes = otherParent instanceof YukkuriEntity other
+                ? other.getEyeSet() : this.getEyeSet();
+        return this.createBaby(level, this.getYukkuriType(), otherType,
+                this.getEyeSet(), otherEyes, this.nestPos);
     }
 
     // How fast the walk animation must be before the hop plays (raise it if they hop while standing still)
@@ -1505,7 +1673,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         controllers.add(new AnimationController<>(this, "movement", 5, state -> {
             // Each stage has its own animation file. When the stage changes, make the controller
             // reload the animation from the new file instead of replaying the old one.
-            String stage = this.isNewborn() ? "pakokuri" : this.isBaby() ? "pkokuri" : "yukkuri";
+            String stage = this.isNewborn() ? "akokuri" : this.isBaby() ? "kokuri" : "yukuri";
             if (!stage.equals(this.lastAnimationStage)) {
                 this.lastAnimationStage = stage;
                 state.getController().forceAnimationReset();
