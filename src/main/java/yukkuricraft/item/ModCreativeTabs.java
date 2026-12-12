@@ -12,6 +12,7 @@ import yukkuricraft.Yukkuricraft;
 // The Yukkuricraft tab in the creative inventory: every item in the mod in one place.
 // To add a new item, add one more output.accept(...) line below.
 public class ModCreativeTabs {
+    @SuppressWarnings("unused") // registering it is what matters
     public static final CreativeModeTab MAIN = Registry.register(
             BuiltInRegistries.CREATIVE_MODE_TAB,
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "main"),

@@ -21,6 +21,7 @@ import java.util.function.Predicate;
 // clears or culls item entities can destroy it. Each nest has up to MAX_SLOTS stacks of at most MAX_STACK
 // items each, found by its position.
 // Read and written only on the server.
+@SuppressWarnings("NullableProblems") // vanilla annotates its overrides
 public class NestStash extends SavedData {
     private static final String DATA_NAME = "yukkuricraft_nest_stash";
     public static final int MAX_SLOTS = 9;   // storage slots in a nest (one row of a chest)
@@ -92,7 +93,7 @@ public class NestStash extends SavedData {
         ItemStack rest = stack.copy();
         List<ItemStack> list = stashes.computeIfAbsent(nest.asLong(), k -> new ArrayList<>());
         int room = capacity - total(list);
-        int toMove = Math.min(rest.getCount(), Math.max(0, room));
+        int toMove = Math.clamp(room, 0, rest.getCount());
         int moved = 0;
 
         for (ItemStack slot : list) {

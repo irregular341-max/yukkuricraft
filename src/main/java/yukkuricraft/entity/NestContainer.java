@@ -14,12 +14,13 @@ import java.util.List;
 public class NestContainer extends SimpleContainer {
     private final ServerLevel level;
     private final BlockPos nest;
-    private boolean loading = true;
+    private boolean loading;
 
     public NestContainer(ServerLevel level, BlockPos nest) {
         super(NestStash.MAX_SLOTS);
         this.level = level;
         this.nest = nest;
+        this.loading = true; // setItem below calls setChanged, which must not write back yet
 
         // Stash saved by an earlier version may have bigger stacks or more of them than a nest holds now:
         // split it up, and whatever doesn't fit in the slots falls out at the nest

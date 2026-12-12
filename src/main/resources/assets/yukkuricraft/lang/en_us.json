@@ -15,5 +15,7 @@
   "message.yukkuricraft.no_partner": "Its nest needs a partner of a different type.",
   "message.yukkuricraft.litters_full": "Its nest already has too many little ones to raise.",
   "item.yukkuricraft.grass_dango": "Grass Dango",
+  "tag.item.yukkuricraft.yukkuri_edible": "Yukkuri Food",
+  "tag.item.yukkuricraft.yukkuri_sweets": "Yukkuri Sweets",
   "itemGroup.yukkuricraft.main": "Yukkuricraft"
 }

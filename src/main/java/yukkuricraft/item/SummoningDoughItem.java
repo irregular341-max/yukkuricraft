@@ -24,6 +24,7 @@ import yukkuricraft.entity.ModEntities;
 // How Yukkuri come into the world (besides the spawn egg). Right-click: six Yukkuri, each of a random type and eye
 // set, appear together somewhere suitable not far from the player, everybody is told, and the dough is used up.
 // New players start with one (see ModItems.giveStarterDough); it can also be crafted.
+@SuppressWarnings({"resource", "NullableProblems"}) // Level needs no closing; vanilla annotates its overrides
 public class SummoningDoughItem extends Item {
     private static final int GROUP_SIZE = 6;
     private static final int MIN_DISTANCE = 16;   // how far from the player the group appears

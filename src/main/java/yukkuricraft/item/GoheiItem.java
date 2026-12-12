@@ -25,6 +25,7 @@ import yukkuricraft.entity.YukkuriEntity;
 //    particles showing its paths while you hold the gohei. See YukkuriEntity.inspect.
 //  - Right-click a nest (the nest block, or a carpet a Yukkuri lives on): open it like a chest (nine slots) to see
 //    and change its food stash.
+@SuppressWarnings({"resource", "NullableProblems"}) // Level needs no closing; vanilla annotates its overrides
 public class GoheiItem extends Item {
     public GoheiItem(Properties properties) {
         super(properties);
