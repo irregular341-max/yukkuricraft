@@ -4,7 +4,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.pathfinder.Path;
@@ -41,8 +40,7 @@ public class BuildNestGoal extends Goal {
     private static final int SEARCH_HEIGHT = YukkuriEntity.BURROW_SEARCH_HEIGHT;
     private static final int SITES_TO_TEST = 16;            // best sites to test for spacing and reachability
     private static final double REACH_DISTANCE_SQR = 2.25;  // 1.5 blocks, squared
-    private static final int DIG_INTERVAL = 20;             // ticks per block dug
-    private static final int TIME_LIMIT = 900;              // give up after 45 seconds (a 3x3 burrow is 9 blocks)
+    private static final int TIME_LIMIT = 1200;             // give up after a minute (a 3x3 burrow is 9 blocks at 30 ticks each, plus the walk)
     private static final int MIN_HUNGER = 10;               // too hungry to build before this
     private static final int FAILED_COOLDOWN = 600;         // wait this long after a failed attempt
 
@@ -59,15 +57,16 @@ public class BuildNestGoal extends Goal {
     private Plan plan;
     private Phase phase;
     private int digIndex;
-    private int timer;
     private int totalTicks;
     private int repathDelay;
     private int cooldown;
     private boolean done;
+    private final DigWork work;
 
     public BuildNestGoal(YukkuriEntity mob, double speed) {
         this.mob = mob;
         this.speed = speed;
+        this.work = new DigWork(mob);
         this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
     }
 
@@ -108,7 +107,6 @@ public class BuildNestGoal extends Goal {
     public void start() {
         phase = Phase.WALK_TO_SITE;
         digIndex = 0;
-        timer = 0;
         totalTicks = 0;
         repathDelay = 0;
         done = false;
@@ -116,6 +114,9 @@ public class BuildNestGoal extends Goal {
 
     @Override
     public void stop() {
+        if (plan != null && phase == Phase.DIG && digIndex < plan.dig().size()) {
+            work.cancel(plan.dig().get(digIndex));
+        }
         mob.getNavigation().stop();
         plan = null;
     }
@@ -127,25 +128,13 @@ public class BuildNestGoal extends Goal {
             case WALK_TO_SITE -> {
                 if (isNear(plan.stand())) {
                     phase = plan.dig().isEmpty() ? Phase.PLACE : Phase.DIG;
-                    timer = 0;
                 } else {
                     walkTo(plan.stand());
                 }
             }
             case DIG -> {
-                mob.getNavigation().stop();
-                BlockPos cell = plan.dig().get(digIndex);
-                mob.getLookControl().setLookAt(cell.getX() + 0.5, cell.getY() + 0.5, cell.getZ() + 0.5);
-                if (++timer >= DIG_INTERVAL) {
-                    timer = 0;
-                    Level level = mob.level();
-                    if (level.getBlockState(cell).is(BlockTags.DIRT)) {
-                        level.destroyBlock(cell, false, mob); // dug out, nothing drops
-                    }
-                    digIndex++;
-                    if (digIndex >= plan.dig().size()) {
-                        phase = Phase.WALK_IN;
-                    }
+                if (work.dig(plan.dig().get(digIndex)) && ++digIndex >= plan.dig().size()) {
+                    phase = Phase.WALK_IN;
                 }
             }
             case WALK_IN -> {

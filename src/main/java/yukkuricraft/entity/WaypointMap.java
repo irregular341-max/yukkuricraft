@@ -21,6 +21,7 @@ public final class WaypointMap {
     public static final class Node {
         public final BlockPos pos;
         public final Set<Node> links = new HashSet<>();
+        public final Set<Node> tunnels = new HashSet<>(); // the links that are tunnels it dug (they pass through walls, so they have no clear line)
         public long lastUsed;
         public int failures;   // times the Yukkuri couldn't get to it; too many and it's forgotten
         public int avoidUntil; // after a failure it's skipped until this tick (the owner's tick count)
@@ -148,14 +149,87 @@ public final class WaypointMap {
     public void unlink(Node a, Node b) {
         a.links.remove(b);
         b.links.remove(a);
+        a.tunnels.remove(b);
+        b.tunnels.remove(a);
+    }
+
+    // A link along a tunnel it dug: it runs through the ground, so unlike other links it needn't have a clear line
+    public void linkTunnel(Node a, Node b) {
+        if (a != b) {
+            link(a, b);
+            a.tunnels.add(b);
+            b.tunnels.add(a);
+        }
+    }
+
+    public int tunnelCount() {
+        int count = 0;
+        for (Node node : nodes) {
+            count += node.tunnels.size();
+        }
+        return count / 2;
+    }
+
+    // The distance along a chain of waypoints
+    public static double length(List<BlockPos> path) {
+        double total = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            total += Math.sqrt(path.get(i - 1).distSqr(path.get(i)));
+        }
+        return total;
+    }
+
+    // Two waypoints that are close together as the crow flies but a long way apart by the paths it knows (a wall or
+    // a bank of earth between them) and could be joined by a short tunnel
+    public record Shortcut(Node a, Node b, double saving) {
+    }
+
+    private static final double UNCONNECTED_SAVING = 64.0; // two separate maps joined up is worth at least this much
+
+    // Looks at waypoints near `around` that were used lately and aren't linked, and works out how much walking a
+    // direct link would save: the way round (by waypoints) minus the straight line. Tests at most `tests` pairs
+    // (the closest first), and returns the `limit` that save at least `minSaving` blocks, best first.
+    public List<Shortcut> findShortcuts(BlockPos around, double radiusSqr, double minGapSqr, double maxGapSqr,
+                                        int nowTick, long now, long recentTicks, double minSaving, int tests, int limit) {
+        List<Node> near = new ArrayList<>();
+        for (Node node : nodes) {
+            if (node.pos.distSqr(around) <= radiusSqr && now - node.lastUsed < recentTicks) {
+                near.add(node);
+            }
+        }
+        record Pair(Node a, Node b, double gap) {
+        }
+        List<Pair> pairs = new ArrayList<>();
+        for (int i = 0; i < near.size(); i++) {
+            for (int j = i + 1; j < near.size(); j++) {
+                double gap = near.get(i).pos.distSqr(near.get(j).pos);
+                if (gap >= minGapSqr && gap <= maxGapSqr && !near.get(i).links.contains(near.get(j))) {
+                    pairs.add(new Pair(near.get(i), near.get(j), gap));
+                }
+            }
+        }
+        pairs.sort(Comparator.comparingDouble(Pair::gap));
+        List<Shortcut> found = new ArrayList<>();
+        for (int i = 0; i < pairs.size() && i < tests; i++) {
+            Pair pair = pairs.get(i);
+            List<BlockPos> way = route(pair.a(), pair.b(), nowTick);
+            double saving = way == null ? UNCONNECTED_SAVING : length(way) - Math.sqrt(pair.gap());
+            if (saving >= minSaving) {
+                found.add(new Shortcut(pair.a(), pair.b(), saving));
+            }
+        }
+        found.sort(Comparator.comparingDouble(Shortcut::saving).reversed());
+        return found.size() > limit ? new ArrayList<>(found.subList(0, limit)) : found;
     }
 
     public void remove(Node node) {
         nodes.remove(node);
         for (Node other : node.links) {
             other.links.remove(node);
+            other.tunnels.remove(node);
         }
         node.links.clear();
+        node.tunnels.clear();
     }
 
     // Forgets the least recently used waypoints once there are too many, never the ones near `keep`
@@ -252,7 +326,11 @@ public final class WaypointMap {
     private void absorb(Node survivor, Node other) {
         for (Node linked : new ArrayList<>(other.links)) {
             if (linked != survivor) {
-                link(survivor, linked);
+                if (other.tunnels.contains(linked)) {
+                    linkTunnel(survivor, linked);
+                } else {
+                    link(survivor, linked);
+                }
             }
         }
         survivor.anchor |= other.anchor;
@@ -356,8 +434,14 @@ public final class WaypointMap {
             for (Node linked : theirs.links) {
                 Node a = mapped.get(theirs);
                 Node b = mapped.get(linked);
-                if (a != b && !a.links.contains(b) && a.pos.distSqr(b.pos) <= maxLinkSqr && linkOk.test(a.pos, b.pos)) {
-                    link(a, b);
+                boolean tunnel = theirs.tunnels.contains(linked);
+                if (a != b && !a.links.contains(b) && a.pos.distSqr(b.pos) <= maxLinkSqr
+                        && (tunnel || linkOk.test(a.pos, b.pos))) {
+                    if (tunnel) {
+                        linkTunnel(a, b); // dug through the ground: no clear line, and it is no less real for that
+                    } else {
+                        link(a, b);
+                    }
                 }
             }
         }
@@ -388,6 +472,35 @@ public final class WaypointMap {
             }
         }
         return pairs.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    // Which links are tunnels, as pairs of indexes (like saveLinks)
+    public int[] saveTunnels() {
+        Map<Node, Integer> index = new HashMap<>();
+        for (int i = 0; i < nodes.size(); i++) {
+            index.put(nodes.get(i), i);
+        }
+        List<Integer> pairs = new ArrayList<>();
+        for (Node node : nodes) {
+            for (Node other : node.tunnels) {
+                int a = index.get(node);
+                int b = index.get(other);
+                if (a < b) {
+                    pairs.add(a);
+                    pairs.add(b);
+                }
+            }
+        }
+        return pairs.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    // Call straight after load: marks those links as tunnels
+    public void loadTunnels(int[] pairs) {
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            if (pairs[i] < nodes.size() && pairs[i + 1] < nodes.size()) {
+                linkTunnel(nodes.get(pairs[i]), nodes.get(pairs[i + 1]));
+            }
+        }
     }
 
     // Dead-end labels as pairs: the waypoint's position, then the time it was labelled

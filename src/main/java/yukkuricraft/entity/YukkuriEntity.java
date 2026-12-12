@@ -87,6 +87,7 @@ import software.bernie.geckolib.animation.RawAnimation;
 import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.entity.ai.BuildNestGoal;
+import yukkuricraft.entity.ai.DigThroughGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
 import yukkuricraft.entity.ai.FeedYoungGoal;
 import yukkuricraft.entity.ai.CollectFoodGoal;
@@ -211,6 +212,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int HAUL_EAT_HUNGER = FULL_HUNGER; // at home, an adult tops up from its own haul until this full
 
     // Abandoning a home it can't get back to: after this long without finding any way there, it gives up on it
+    private static final int DIG_BLOCKS_PER_HUNGER = 2;     // digging two blocks costs a point of hunger
     private static final int ABANDON_AFTER_TICKS = 1200;    // 60 seconds
     private static final int HOME_FAIL_GAP_TICKS = 200;     // a pause this long between failures starts the count again
     private static final int ABANDONED_MEMORY_TICKS = 12000; // it won't take an abandoned nest back for 10 minutes
@@ -238,6 +240,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double WAYPOINT_LINK_MAX_SQR = 144.0; // only link waypoints 12 blocks apart or less (it can only path 16)
     private static final double WAYPOINT_REACHED_SQR = 9.0;    // within 3 blocks of a waypoint counts as reached
     private static final int STASH_CHECK_INTERVAL = 20;        // how long a look at "does the stash need food?" is trusted
+    // Tunnels as shortcuts: waypoints 3 to 7 blocks apart (but not linked) near it, used within the last 2 days, where the
+    // way round is at least SHORTCUT_MIN_SAVING longer than the straight line, and saves SHORTCUT_SAVING_PER_BLOCK
+    // for every block it would have to dig
+    private static final double SHORTCUT_SEARCH_SQR = 576.0;
+    private static final double SHORTCUT_MIN_GAP_SQR = 9.0;
+    private static final double SHORTCUT_MAX_GAP_SQR = 49.0;
+    private static final long SHORTCUT_RECENT_TICKS = 48000;
+    private static final double SHORTCUT_MIN_SAVING = 16.0;
+    private static final int SHORTCUT_TESTS = 12;
+    private static final int SHORTCUT_LIMIT = 3;
+    public static final double SHORTCUT_SAVING_PER_BLOCK = 8.0;
+    private static final long DEAD_END_DIG_WINDOW = 6000;      // an area it couldn't get to is worth tunnelling toward for 5 minutes
+    private static final double BLOCKED_SITE_RANGE_SQR = 576.0; // a hunting ground it can't get to is worth tunnelling to within 24 blocks
     private static final int PATHING_CHECK_INTERVAL = 10;      // how often it checks whether its pathing range should change
     private static final int ROUTE_STALE_TICKS = 40;           // a route nobody has walked for this long is dropped
     private static final int ROUTE_REPLAN_TICKS = 100;         // plan the route again this often
@@ -370,6 +385,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private int postpartumTicks;
     private long litterId;                    // babies born together share this (the game time of the birth)
 
+    @Nullable
+    private BlockPos lastDeadEnd;  // the area it most recently couldn't get to, and when
+    private long lastDeadEndTime = -1;
+    private int digFatigue;     // blocks dug since it last got hungrier for it
     private int lastCarryTick;   // when it last picked something up
     @Nullable
     private Stage appliedStage;  // the stage its speed and health were last set for
@@ -443,6 +462,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!this.waypoints.isEmpty()) {
             tag.putLongArray("WaypointPos", this.waypoints.savePositions());
             tag.putIntArray("WaypointLinks", this.waypoints.saveLinks());
+            tag.putIntArray("WaypointTunnels", this.waypoints.saveTunnels());
         }
         if (this.explored.size() > 0) {
             tag.putLongArray("ExploredKeys", this.explored.saveKeys());
@@ -505,6 +525,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.homeNestPos = getPos(tag, "Home");
         this.waypoints.load(tag.getLongArray("WaypointPos"), tag.getIntArray("WaypointLinks"),
                 this.level().getGameTime());
+        this.waypoints.loadTunnels(tag.getIntArray("WaypointTunnels"));
         this.lastWaypoint = null;
         this.waypoints.loadDeadEnds(tag.getLongArray("DeadEnds"));
         this.explored.load(tag.getLongArray("ExploredKeys"), tag.getLongArray("ExploredTimes"));
@@ -595,6 +616,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(1, new SeekShelterFromRainGoal(this, 1.25));
         this.goalSelector.addGoal(1, new LeaveWaterGoal(this, 1.4));
         this.goalSelector.addGoal(2, new PanicGoal(this, 1.25));
+        // Can't find a way home: dig one (it interrupts the failing walk home, which is priority 3)
+        this.goalSelector.addGoal(2, new DigThroughGoal(this, 1.0, true));
         this.goalSelector.addGoal(2, new FeedYoungGoal(this, 1.0));
         this.goalSelector.addGoal(3, new GoToNestGoal(this, 1.0));
         this.goalSelector.addGoal(3, new GoHomeGoal(this, 1.0));
@@ -607,6 +630,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(6, new CollectFoodGoal(this, 1.0));
         this.goalSelector.addGoal(6, new EatBlocksGoal(this, 1.0, true));
         this.goalSelector.addGoal(6, new BuildNestGoal(this, 1.0));
+        this.goalSelector.addGoal(6, new DigThroughGoal(this, 1.0, false)); // food it can see but can't walk to
         this.goalSelector.addGoal(6, new DisperseGoal(this, 1.0));
         // Set off for a remembered food site. Low priority, so any food found on the way takes over.
         this.goalSelector.addGoal(7, new RevisitFoodGoal(this, 1.0));
@@ -832,7 +856,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         say(player, "Remembers " + this.foodSites.size() + " Mr. Hunting Ground(s) and "
                 + this.waypoints.size() + " waypoint(s), " + this.waypoints.countDeadEnds(now, DEAD_END_EXPIRY)
                 + " of them dead ends, and " + this.explored.blockedCount() + " area(s) it can't get to; it has given up on "
-                + this.explored.forsakenCount() + " area(s) for good");
+                + this.explored.forsakenCount() + " area(s) for good; "
+                + this.waypoints.tunnelCount() + " tunnel(s) it dug are part of its map");
         int shown = 0;
         for (FoodSite site : this.foodSites) {
             if (shown++ >= MAX_GROUNDS_SHOWN) {
@@ -906,6 +931,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 String name = type.getSimpleName().isEmpty() ? type.getSuperclass().getSimpleName() : type.getSimpleName();
                 names.add(wrapped.getGoal() instanceof EatDroppedFoodGoal eating && eating.isAfterSweets()
                         ? "Sweet-sweet"
+                        : wrapped.getGoal() instanceof DigThroughGoal dig ? "Digging " + dig.reasonLabel()
                         : name.replace("Goal", "").replaceFirst("^Eat", "Munch-munch "));
             }
         }
@@ -1346,6 +1372,84 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.homeBlockedLast = now;
         if (now - this.homeBlockedSince >= ABANDON_AFTER_TICKS) {
             this.abandonHome();
+        }
+    }
+
+    // ---- Digging through to places worth getting to (see DigThroughGoal) ----
+
+    // A hunting ground it has just failed to get to that it still thinks has food: worth tunnelling to
+    @Nullable
+    public FoodSite blockedSite() {
+        long now = this.level().getGameTime();
+        FoodSite best = null;
+        for (FoodSite site : this.foodSites) {
+            if (now < site.unreachableUntil && site.abundance() != Abundance.NONE
+                    && this.distanceToSqr(Vec3.atCenterOf(site.pos)) <= BLOCKED_SITE_RANGE_SQR
+                    && (best == null || site.quality() > best.quality())) {
+                best = site;
+            }
+        }
+        return best;
+    }
+
+    // The area it couldn't get to while exploring lately, if there is one
+    @Nullable
+    public BlockPos recentDeadEnd() {
+        return this.lastDeadEnd != null && this.level().getGameTime() - this.lastDeadEndTime < DEAD_END_DIG_WINDOW
+                ? this.lastDeadEnd : null;
+    }
+
+    // Pairs of nearby waypoints a tunnel would join up with a worthwhile saving, best first
+    public List<WaypointMap.Shortcut> findShortcuts() {
+        return this.waypoints.findShortcuts(this.blockPosition(), SHORTCUT_SEARCH_SQR, SHORTCUT_MIN_GAP_SQR,
+                SHORTCUT_MAX_GAP_SQR, this.tickCount, this.level().getGameTime(), SHORTCUT_RECENT_TICKS,
+                SHORTCUT_MIN_SAVING, SHORTCUT_TESTS, SHORTCUT_LIMIT);
+    }
+
+    // It dug a tunnel from `from` to `exit`: both ends become waypoints (reusing one that is right there) joined
+    // by a tunnel link, so routes use the shortcut from now on, and so do its mate and its young
+    public void noteTunnel(BlockPos from, BlockPos exit) {
+        long now = this.level().getGameTime();
+        WaypointMap.Node a = this.waypoints.nearest(from, 1.0);
+        if (a == null) {
+            a = this.waypoints.add(from, now);
+        }
+        WaypointMap.Node b = this.waypoints.nearest(exit, 1.0);
+        if (b == null || b == a) {
+            b = this.waypoints.add(exit, now);
+        }
+        a.lastUsed = now;
+        b.lastUsed = now;
+        a.failures = 0;
+        b.failures = 0;
+        a.avoidUntil = 0;
+        b.avoidUntil = 0;
+        this.waypoints.linkTunnel(a, b);
+        this.rejectedEnds.clear();
+        this.route.clear(); // plan again with the new way through
+        this.nextRoutePlanTick = 0;
+    }
+
+    // The way into this area has been dug open: it is no longer written off, and the dead end it caused is forgotten
+    public void forgiveArea(BlockPos pos) {
+        this.explored.unblock(pos);
+        WaypointMap.Node near = this.waypoints.nearest(pos, DEAD_END_LABEL_RANGE_SQR);
+        if (near != null) {
+            near.deadEndSince = -1;
+        }
+        this.lastDeadEnd = null;
+    }
+
+    // Has it been unable to find any way home for at least this long (see noteHomeRoute)?
+    public boolean isHomeBlocked(int ticks) {
+        return this.homeBlockedSince >= 0 && this.level().getGameTime() - this.homeBlockedSince >= ticks;
+    }
+
+    // Digging is hard work: every DIG_BLOCKS_PER_HUNGER blocks dug costs a point of hunger
+    public void tireFromDigging() {
+        if (++this.digFatigue >= DIG_BLOCKS_PER_HUNGER) {
+            this.digFatigue = 0;
+            this.hunger = Math.max(0, this.hunger - 1);
         }
     }
 
@@ -2394,14 +2498,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return steps <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK;
     }
 
-    private static double routeLength(List<BlockPos> path) {
-        double total = 0.0;
-        for (int i = 1; i < path.size(); i++) {
-            total += Math.sqrt(path.get(i - 1).distSqr(path.get(i)));
-        }
-        return total;
-    }
-
     // Takes in another Yukkuri's waypoints and explored areas
     private void mergeMapMemory(YukkuriEntity other) {
         this.waypoints.mergeFrom(other.waypoints, this.level().getGameTime(), this::isSameSpot,
@@ -2527,7 +2623,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 if (path == null) {
                     continue;
                 }
-                double total = walks.get(i) + routeLength(path) + finish;
+                double total = walks.get(i) + WaypointMap.length(path) + finish;
                 if (total < bestTotal) {
                     bestTotal = total;
                     bestPath = path;
@@ -2694,6 +2790,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public void markDeadEnd(BlockPos blocked) {
         long now = this.level().getGameTime();
         this.explored.markBlocked(blocked, now);
+        this.lastDeadEnd = blocked.immutable();
+        this.lastDeadEndTime = now;
         WaypointMap.Node here = this.waypoints.nearest(this.blockPosition(), DEAD_END_LABEL_RANGE_SQR);
         if (here != null) {
             this.waypoints.markDeadEnd(here, now);

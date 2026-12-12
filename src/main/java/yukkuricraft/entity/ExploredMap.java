@@ -96,6 +96,12 @@ public final class ExploredMap {
         forsaken.remove(key);
     }
 
+    // The way in has been opened (it dug there): the area is no longer written off
+    public void unblock(BlockPos pos) {
+        blocked.remove(keyOf(pos));
+        clearStrikes(pos);
+    }
+
     public int blockedCount() {
         return blocked.size();
     }
