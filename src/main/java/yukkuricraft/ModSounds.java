@@ -13,6 +13,7 @@ public final class ModSounds {
     private ModSounds() {
     }
 
+    @SuppressWarnings("SameParameterValue") // more sounds will use it
     private static SoundEvent register(String name) {
         ResourceLocation id = ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, name);
         return Registry.register(BuiltInRegistries.SOUND_EVENT, id, SoundEvent.createVariableRangeEvent(id));

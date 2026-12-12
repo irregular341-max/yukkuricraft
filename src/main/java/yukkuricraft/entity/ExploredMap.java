@@ -26,14 +26,6 @@ public final class ExploredMap {
         return ((long) cellX << 32) | (cellZ & 0xFFFFFFFFL);
     }
 
-    private static int keyX(long key) {
-        return (int) (key >> 32);
-    }
-
-    private static int keyZ(long key) {
-        return (int) key;
-    }
-
     public int size() {
         return visited.size();
     }

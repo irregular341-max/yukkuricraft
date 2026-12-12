@@ -19,6 +19,7 @@ import yukkuricraft.entity.NestStash;
 import yukkuricraft.entity.YukkuriEntity;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -30,6 +31,7 @@ import java.util.UUID;
 // The gohei's area scan (right-click the ground): lists the nests within about 32 blocks in the chat, and for a
 // few seconds outlines each easy place on the floor in orange, with a white beam over the nest block and green
 // sparkles at the openings. Only the player who scanned sees it.
+@SuppressWarnings("resource") // Level needs no closing
 public final class NestScan {
     private static final int RADIUS = 32;
     private static final int SHOW_TICKS = 200;     // the outline stays for ten seconds
@@ -71,7 +73,7 @@ public final class NestScan {
                 nests.add(nest);
             }
         }
-        nests.sort((a, b) -> Double.compare(a.distSqr(player.blockPosition()), b.distSqr(player.blockPosition())));
+        nests.sort(Comparator.comparingDouble(nest -> nest.distSqr(player.blockPosition())));
 
         if (nests.isEmpty()) {
             player.sendSystemMessage(Component.literal("No nests within " + RADIUS + " blocks."));
