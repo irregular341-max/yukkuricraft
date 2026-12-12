@@ -22,7 +22,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.AgeableMob;
@@ -77,6 +76,7 @@ import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
 import yukkuricraft.entity.ai.CollectFoodGoal;
 import yukkuricraft.entity.ai.EatBlocksGoal;
+import yukkuricraft.entity.ai.EatStashGoal;
 import yukkuricraft.entity.ai.ExploreForFoodGoal;
 import yukkuricraft.entity.ai.GoHomeGoal;
 import yukkuricraft.entity.ai.GoToNestGoal;
@@ -154,12 +154,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int WATER_DAMAGE_INTERVAL = 20;
     private static final float WATER_DAMAGE = 2.0f;
 
-    // Food stash at the nest: items lying near the nest that carry this tag and never despawn.
-    // Babies eat from it. Adults only do when nearly starving.
-    public static final String STASH_TAG = "yukkuricraft_stash";
+    // Food stash at the nest: kept with the world in NestStash (not as item entities, so nothing can cull it).
+    // Babies eat from it. Adults only do when nearly starving, pregnant or just given birth.
     public static final int CARRY_LIMIT = 8;            // most items carried in one trip
     private static final int STOCK_UP_HUNGER = 14;      // adults only collect food once they're this full
-    private static final int STASH_RADIUS = 3;          // blocks around the nest that count as its stash
     private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
     private static final int STARVING_HUNGER = 4;       // adults may eat from the stash at or below this
     private static final int HAUL_EAT_HUNGER = FULL_HUNGER; // at home, an adult tops up from its own haul until this full
@@ -469,6 +467,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(3, new GoHomeGoal(this, 1.0));
         this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
         this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1));
+        this.goalSelector.addGoal(4, new EatStashGoal(this, 1.0));
         this.goalSelector.addGoal(5, new EatBlocksGoal(this, 1.0, false));
         this.goalSelector.addGoal(5, new StoreFoodGoal(this, 1.0));
         this.goalSelector.addGoal(5, new TemptGoal(this, 1.1, this::isFood, false));
@@ -855,8 +854,16 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!level.isLoaded(this.nestPos)) {
             return;
         }
-        if (!isNestBlock(level.getBlockState(this.nestPos)) || !isRoofed(level, this.nestPos)) {
+        if (!isNestBlock(level.getBlockState(this.nestPos))) {
+            // The nest block is gone: its stash falls out as ordinary items
+            if (level instanceof ServerLevel serverLevel) {
+                NestStash.get(serverLevel).spill(serverLevel, this.nestPos);
+            }
             this.nestPos = null;
+            return;
+        }
+        if (!isRoofed(level, this.nestPos)) {
+            this.nestPos = null; // uncovered: it's no longer a home, but the stash stays for whoever moves in
             return;
         }
         for (YukkuriEntity other : getNestOccupants(level, this.nestPos)) {
@@ -874,10 +881,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // ---- Food collecting and the nest stash ----
-
-    public static boolean isStash(ItemEntity item) {
-        return item.getTags().contains(STASH_TAG);
-    }
 
     public boolean isCarryingFood() {
         return !this.getMainHandItem().isEmpty();
@@ -899,14 +902,23 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Is there anything in the stash at this nest that this Yukkuri is allowed (and hungry enough) to eat?
-    private boolean hasEatableStash(BlockPos nest) {
-        for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class,
-                new AABB(nest).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
-            if (item.isAlive() && this.canEat(item.getItem()) && this.canEatStashItem(item.getItem())) {
-                return true;
-            }
+    public boolean hasEatableStash(BlockPos nest) {
+        return this.level() instanceof ServerLevel level
+                && NestStash.get(level).hasEatable(nest, s -> this.canEat(s) && this.canEatStashItem(s));
+    }
+
+    // Eats one item from the stash at this nest, leaving sweets for last. Returns what it ate (empty if nothing).
+    public ItemStack eatFromStash(BlockPos nest) {
+        if (!(this.level() instanceof ServerLevel level)) {
+            return ItemStack.EMPTY;
         }
-        return false;
+        ItemStack food = NestStash.get(level).takeOne(nest,
+                s -> this.canEat(s) && this.canEatStashItem(s), s -> !s.is(SWEETS));
+        if (!food.isEmpty()) {
+            this.eat(food);
+            this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+        }
+        return food;
     }
 
     // Home from a hunt: an adult eats what it brought back first, before it adds to the stash. It leaves the
@@ -939,30 +951,22 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 && countStash(this.level(), this.nestPos) < STASH_CAPACITY;
     }
 
+    // How many items are in the stash at this nest (it's kept with the world, see NestStash)
     public static int countStash(Level level, BlockPos nest) {
-        int total = 0;
-        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class,
-                new AABB(nest).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
-            total += item.getItem().getCount();
-        }
-        return total;
+        return level instanceof ServerLevel serverLevel ? NestStash.get(serverLevel).count(nest) : 0;
     }
 
-    // Puts the carried food on the ground at the nest as stash items: tagged so adults leave it alone
-    // and set never to despawn. Players can still pick it up.
+    // Puts the carried food into the nest's stash. Anything that doesn't fit is dropped at the nest.
     public void storeCarriedFood() {
         this.eatFromHaul();
         ItemStack carried = this.getMainHandItem();
-        if (carried.isEmpty() || this.nestPos == null) {
+        if (carried.isEmpty() || this.nestPos == null || !(this.level() instanceof ServerLevel level)) {
             return;
         }
-        ItemEntity stash = new ItemEntity(this.level(),
-                this.nestPos.getX() + 0.5, this.nestPos.getY() + 0.3, this.nestPos.getZ() + 0.5, carried.copy());
-        stash.setDeltaMovement(Vec3.ZERO);
-        stash.addTag(STASH_TAG);
-        stash.setUnlimitedLifetime();
-        stash.setPickUpDelay(10);
-        this.level().addFreshEntity(stash);
+        ItemStack leftover = NestStash.get(level).insert(this.nestPos, carried, STASH_CAPACITY);
+        if (!leftover.isEmpty()) {
+            Block.popResource(level, this.nestPos, leftover);
+        }
         this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
         this.playSound(SoundEvents.ITEM_PICKUP, 0.5f, 0.8f);
     }

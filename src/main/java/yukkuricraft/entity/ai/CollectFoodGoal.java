@@ -2,14 +2,12 @@ package yukkuricraft.entity.ai;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import yukkuricraft.entity.YukkuriEntity;
 
-import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -54,7 +52,6 @@ public class CollectFoodGoal extends Goal {
                 mob.getBoundingBox().inflate(SEARCH_RANGE, SEARCH_HEIGHT, SEARCH_RANGE),
                 item -> item.isAlive()
                         && !item.hasPickUpDelay()
-                        && !YukkuriEntity.isStash(item)
                         && YukkuriEntity.hungerValue(item.getItem()) > 0
                         && mob.isWithinLeash(item.blockPosition()));
 
