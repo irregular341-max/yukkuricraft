@@ -24,8 +24,8 @@ import java.util.Set;
 // free nest block or carpet). Only if that fails does it build one, at the best site it can find:
 //  - an easy place that's already covered (a plank tunnel, a small room, a cave nook): the nest block goes at the
 //    back of it, or
-//  - dirt: it digs a burrow (2x1, 1x3, 2x2 or 3x3, always with one entrance) into a hillside, or down into flat
-//    ground by a ramp, and puts the nest at the back. It leaves out any cell whose digging would open a second
+//  - dirt: it digs a burrow (2x1, 1x3, 2x2 or 3x3, always with one entrance) into a hillside,
+//    and puts the nest at the back. It leaves out any cell whose digging would open a second
 //    entrance (see NestQuality.burrowsAt), so the room can end up as an irregular shape.
 // Sites are ranked by their easy place's quality (see EasyPlace: walls, ceiling and floor; planks best, then built
 // blocks, then natural ones; slightly larger rooms a little better), so a plank tunnel beats a stone one, which beats
@@ -100,6 +100,13 @@ public class BuildNestGoal extends Goal {
     public boolean canContinueToUse() {
         return !done && plan != null && totalTicks < TIME_LIMIT && mob.canGrief()
                 && !mob.hasNest() && !mob.shouldStayHome();
+    }
+
+    // Once it has started digging it finishes the burrow: being hungry from the work must not send it off to eat
+    // and leave a half-dug hole behind (it eats afterwards)
+    @Override
+    public boolean isInterruptable() {
+        return phase == Phase.WALK_TO_SITE;
     }
 
     @Override

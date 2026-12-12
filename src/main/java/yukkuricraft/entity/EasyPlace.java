@@ -19,7 +19,7 @@ import java.util.Set;
 //
 // A room is made of connected floor cells at one height, each with a solid ceiling right above it. It can be any
 // shape that fits in 3x3 blocks (2x1, 1x3, 2x2, 3x3...). Ideally it has exactly one entrance: a single open cell
-// next to the room, or a single step up out of it (a room dug down into the ground is entered by a ramp). Rooms that don't fit, or that are open to the outside, are just rated poorly.
+// next to the room. Rooms that don't fit, or that are open to the outside, are just rated poorly.
 //
 //   top view of a 2x2 room        score:
 //   # # # #                       the average quality of its faces (walls, ceiling, floor), scaled so that a
@@ -70,7 +70,7 @@ public record EasyPlace(List<BlockPos> cells, List<BlockPos> exits, int score, b
                 } else if (NestQuality.isPassable(level, next)) {
                     exits.add(next); // open, but with no roof or floor of its own: a way in or out
                 } else if (NestQuality.faceScore(level, next) > 0 && NestQuality.isPassable(level, next.above())) {
-                    exits.add(next); // a step up: a way out over a low wall block, like the ramp of a room dug down
+                    exits.add(next); // a step up: a way out over a low wall block
                 }
             }
         }

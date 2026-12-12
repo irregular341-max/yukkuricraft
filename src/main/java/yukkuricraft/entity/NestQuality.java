@@ -21,7 +21,7 @@ import java.util.List;
 // Each face is worth 3 for planks, 2 for any other built block, 1 for a natural block (dirt, stone, logs...)
 // and 0 for nothing solid. A dirt burrow scores 9 plus bonuses.
 //
-// Yukkuri can dig an easy place into a hillside or down into flat ground (see burrowsAt). The cells they dig are
+// Yukkuri can dig an easy place into a hillside (see burrowsAt). The cells they dig are
 // chosen so the room keeps a single entrance, leaving out any cell that would open it up.
 public final class NestQuality {
     public static final int OPENING_BONUS = 2;
@@ -70,10 +70,8 @@ public final class NestQuality {
     private static final Shape[] BURROW_SHAPES = {
             new Shape(1, 2, 0), new Shape(1, 3, 0), new Shape(2, 2, 0), new Shape(2, 2, -1), new Shape(3, 3, -1)};
 
-    // Adds every burrow that can be dug from this spot. There are two ways:
-    //  - into a hillside: the room starts right in front of the spot, at the same height;
-    //  - down into the ground: a one-block ramp step in front of the spot, and the room one level lower, so the
-    //    ground above it is the roof. This works on flat land.
+    // Adds every burrow that can be dug from this spot: into a hillside, with the room starting right in front of
+    // the spot, at the same height.
     // The room doesn't have to be a whole rectangle: a cell is skipped if digging it would open the room to a
     // second way in (a gap in the wall, a hole above the wall), so a 3x3 with one bad wall becomes a 3x3 minus a
     // corner. Either way the spot is its only entrance.
@@ -81,31 +79,26 @@ public final class NestQuality {
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             BlockPos front = spot.relative(dir);
             if (level.getBlockState(front).is(BlockTags.DIRT)) {
-                planBurrows(level, spot, dir, false, out);
-            } else if (isPassable(level, front) && level.getBlockState(front.below()).is(BlockTags.DIRT)) {
-                planBurrows(level, spot, dir, true, out);
+                planBurrows(level, spot, dir, out);
             }
         }
     }
 
-    private static void planBurrows(Level level, BlockPos spot, Direction dir, boolean down, List<Burrow> out) {
+    private static void planBurrows(Level level, BlockPos spot, Direction dir, List<Burrow> out) {
         Direction right = dir.getClockWise();
-        BlockPos base = down ? spot.below(2) : spot;       // the height of the room
-        int firstRow = down ? 2 : 1;                        // rows run away from the spot
-        BlockPos wall = down ? base.relative(dir) : spot;   // the one neighbour of the room allowed to be open
-        BlockPos ramp = down ? spot.relative(dir).below() : null;
+        int firstRow = 1;                                   // rows run away from the spot
+        BlockPos wall = spot;                               // the one neighbour of the room allowed to be open
 
         // Which cells of the 3x3 block ahead can be dug without opening up a second way in. [row][column + 1]
         boolean[][] ok = new boolean[3][3];
         for (int row = 0; row < 3; row++) {
             for (int gridColumn = 0; gridColumn < 3; gridColumn++) {
-                ok[row][gridColumn] = canDig(level, cellAt(base, dir, right, firstRow + row, gridColumn - 1), wall);
+                ok[row][gridColumn] = canDig(level, cellAt(spot, dir, right, firstRow + row, gridColumn - 1), wall);
             }
         }
         if (!ok[0][1]) {
             return; // the first cell, straight ahead, is the way in
         }
-
         for (Shape shape : BURROW_SHAPES) {
             // Cells of this shape that join up with the first one, nearest first
             int[][] depthOf = new int[3][3];
@@ -158,16 +151,13 @@ public final class NestQuality {
 
             List<BlockPos> room = new ArrayList<>();
             for (int[] cell : reached) {
-                room.add(cellAt(base, dir, right, firstRow + cell[0], cell[1] - 1));
+                room.add(cellAt(spot, dir, right, firstRow + cell[0], cell[1] - 1));
             }
             List<BlockPos> dig = new ArrayList<>();
-            if (ramp != null) {
-                dig.add(ramp); // the step down comes first
-            }
             dig.addAll(room);
             int score = EasyPlace.score(level, room, wall, true) + OPENING_BONUS;
-            out.add(new Burrow(spot.immutable(), dig, cellAt(base, dir, right, firstRow + back[0], back[1] - 1),
-                    cellAt(base, dir, right, firstRow + before[0], before[1] - 1), score));
+            out.add(new Burrow(spot.immutable(), dig, cellAt(spot, dir, right, firstRow + back[0], back[1] - 1),
+                    cellAt(spot, dir, right, firstRow + before[0], before[1] - 1), score));
         }
     }
 
@@ -177,7 +167,7 @@ public final class NestQuality {
 
     // Can this cell be dug into a room? It must be dirt with a sturdy roof (not sand or gravel that would fall in)
     // and floor, and every side must be a solid block with solid above it, so digging it opens nothing up.
-    // Only `wall`, the way in, may be open (or a ramp step above it).
+    // Only `wall`, the way in, may be open.
     private static boolean canDig(Level level, BlockPos cell, BlockPos wall) {
         if (!level.getBlockState(cell).is(BlockTags.DIRT)
                 || !isSturdy(level, cell.above(), Direction.DOWN)
