@@ -12,7 +12,11 @@ import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.RandomSource;
 import net.minecraft.tags.BlockTags;
@@ -59,6 +63,7 @@ import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
 import net.minecraft.world.level.ServerLevelAccessor;
 import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
@@ -116,8 +121,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Hunger bar: 0 = starving, MAX_HUNGER = full. It drops 1 point every HUNGER_DECAY_TICKS (1200 = 1 minute).
     private static final int MAX_HUNGER = 20;
     private static final int HUNGER_DECAY_TICKS = 1200;
-    // Seconds of growth a baby gains per hunger point eaten (an apple = 4 points = 12 seconds of 20 minutes)
-    private static final int GROWTH_SECONDS_PER_HUNGER = 3;
+    // Babies grow up slowly: at BABY_GROWTH_RATE they take twice as long as vanilla's 20 minutes. Eating doesn't
+    // speed that up. A hungry baby grows slower still: full (FULL_HUNGER) is the normal pace, and it drops
+    // steadily to STARVING_GROWTH_FACTOR of that when it's starving.
+    private static final float BABY_GROWTH_RATE = 0.5f;
+    private static final float STARVING_GROWTH_FACTOR = 0.2f;
 
     // Items a Yukkuri will eat besides anything with food properties: edit data/yukkuricraft/tags/item/yukkuri_edible.json
     public static final TagKey<Item> EDIBLE = TagKey.create(Registries.ITEM,
@@ -272,6 +280,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
     @Nullable
     private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
+    private float growthHeldBack;             // growth owed back to a slow-growing baby (see aiStep)
+    private int traceTicks;                   // while above 0, a gohei shows this Yukkuri's paths (see traceParticles)
     private long homeBlockedSince = -1;       // game time it first couldn't find a way home (-1 = it can)
     private long homeBlockedLast = -1;        // game time of its latest failed attempt
     private final Map<BlockPos, Long> abandonedNests = new HashMap<>(); // nest -> game time it's forgotten
@@ -494,6 +504,15 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     @Override
     public void aiStep() {
+        // Vanilla ages a baby by 1 every tick. To slow that down, now and then hold the age back by 1 first
+        // so that tick's growth cancels out.
+        if (!this.level().isClientSide() && this.getAge() < 0) {
+            this.growthHeldBack += 1.0f - this.getGrowthRate();
+            if (this.growthHeldBack >= 1.0f) {
+                this.growthHeldBack -= 1.0f;
+                this.setAge(this.getAge() - 1);
+            }
+        }
         super.aiStep();
 
         // Keep the newborn flag in step with the real age (server only; it syncs to clients)
@@ -509,6 +528,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 this.hunger--;
             }
             this.tickPregnancy();
+            if (this.traceTicks > 0) {
+                this.traceTicks--;
+                if (this.tickCount % TRACE_INTERVAL == 0) {
+                    this.traceParticles();
+                }
+            }
             if (this.tickCount % NEST_CHECK_INTERVAL == 0) {
                 this.validateNest();
                 this.updateRestriction();
@@ -569,8 +594,149 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
     }
 
+    // ---- The gohei: details and path particles ----
+
+    private static final int TRACE_TICKS = 1200;      // a trace lasts a minute
+    private static final int TRACE_INTERVAL = 10;     // and redraws twice a second
+    private static final double TRACE_VIEW_RANGE = 64.0;
+    private static final int TRACE_PARTICLE_BUDGET = 160; // most particles drawn per redraw
+    private static final DustParticleOptions ROUTE_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.25f, 0.25f), 1.0f);
+    private static final DustParticleOptions MAP_DUST = new DustParticleOptions(new Vector3f(0.3f, 0.6f, 1.0f), 0.6f);
+
+    // Called when a player right-clicks this Yukkuri with a gohei: reads out what it knows, and turns the
+    // path display on (or off if it was already on)
+    public void inspect(Player player) {
+        this.traceTicks = this.traceTicks > 0 ? 0 : TRACE_TICKS;
+
+        String stage = this.isNewborn() ? "Pakokuri (newborn)" : this.isBaby() ? "Pkokuri (baby)" : "Yukkuri (adult)";
+        String eyes = this.getEyeSet().getName();
+        player.sendSystemMessage(Component.literal("--- " + capitalize(this.getYukkuriType().getName())
+                + " " + stage + ", " + eyes + " ---"));
+
+        String hungerLine = "Hunger " + this.hunger + "/" + MAX_HUNGER;
+        if (this.isBaby()) {
+            hungerLine += ", growing at " + Math.round(this.getGrowthRate() * 100) + "% of normal";
+        }
+        player.sendSystemMessage(Component.literal(hungerLine));
+
+        if (this.pregnant) {
+            int seconds = Math.max(0, this.gestationTicks) / 20;
+            player.sendSystemMessage(Component.literal("Pregnant: " + this.litterSize + " expected, due in about "
+                    + seconds + "s"));
+        } else if (this.postpartumTicks > 0) {
+            player.sendSystemMessage(Component.literal("Recovering from giving birth"));
+        }
+
+        if (this.nestPos != null) {
+            int residents = getNestOccupants(this.level(), this.nestPos).size();
+            player.sendSystemMessage(Component.literal("Nest: " + describePos(this.nestPos, player)
+                    + ", " + residents + " living there, stash " + countStash(this.level(), this.nestPos)
+                    + " items"));
+        } else {
+            player.sendSystemMessage(Component.literal("Nest: none"));
+        }
+        if (this.homeNestPos != null) {
+            player.sendSystemMessage(Component.literal("Birth nest: " + describePos(this.homeNestPos, player)));
+        }
+        if (!this.getMainHandItem().isEmpty()) {
+            player.sendSystemMessage(Component.literal("Carrying: " + this.getMainHandItem().getCount() + " "
+                    + this.getMainHandItem().getHoverName().getString()));
+        }
+        player.sendSystemMessage(Component.literal("Remembers " + this.foodSites.size() + " food site(s) and "
+                + this.waypoints.size() + " waypoint(s)"));
+        player.sendSystemMessage(Component.literal(this.traceTicks > 0
+                ? "Showing its paths while you hold the gohei (use again to hide)"
+                : "Path display off"));
+    }
+
+    private static String capitalize(String text) {
+        return text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1);
+    }
+
+    private static String describePos(BlockPos pos, Player player) {
+        return pos.getX() + " " + pos.getY() + " " + pos.getZ() + " ("
+                + Math.round(Math.sqrt(player.distanceToSqr(Vec3.atCenterOf(pos)))) + " blocks away)";
+    }
+
+    // Draws, for every nearby player holding a gohei: the nest (white column), birth nest (blue flames),
+    // remembered food sites (green sparkles), the waypoint map (blue dots and lines) and the route it is
+    // following right now (red line from the Yukkuri onwards).
+    private void traceParticles() {
+        if (!(this.level() instanceof ServerLevel level)) {
+            return;
+        }
+        List<ServerPlayer> viewers = new ArrayList<>();
+        for (ServerPlayer player : level.players()) {
+            if (player.distanceToSqr(this) <= TRACE_VIEW_RANGE * TRACE_VIEW_RANGE
+                    && (player.getMainHandItem().is(ModItems.GOHEI) || player.getOffhandItem().is(ModItems.GOHEI))) {
+                viewers.add(player);
+            }
+        }
+        if (viewers.isEmpty()) {
+            return;
+        }
+
+        int[] budget = {TRACE_PARTICLE_BUDGET};
+        if (this.nestPos != null) {
+            for (int i = 0; i < 4; i++) {
+                traceDot(level, viewers, ParticleTypes.END_ROD, Vec3.atCenterOf(this.nestPos).add(0, 0.3 * i, 0), budget);
+            }
+        }
+        if (this.homeNestPos != null) {
+            for (int i = 0; i < 3; i++) {
+                traceDot(level, viewers, ParticleTypes.SOUL_FIRE_FLAME,
+                        Vec3.atCenterOf(this.homeNestPos).add(0, 0.3 * i, 0), budget);
+            }
+        }
+        for (FoodSite site : this.foodSites) {
+            traceDot(level, viewers, ParticleTypes.HAPPY_VILLAGER, Vec3.atCenterOf(site.pos).add(0, 0.5, 0), budget);
+        }
+        for (WaypointMap.Node node : this.waypoints.getNodes()) {
+            Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
+            traceDot(level, viewers, MAP_DUST, from, budget);
+            for (WaypointMap.Node other : node.links) {
+                if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
+                    traceLine(level, viewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 2.0, budget);
+                }
+            }
+        }
+        Vec3 previous = this.position().add(0, 0.2, 0);
+        for (BlockPos step : this.route) {
+            Vec3 next = Vec3.atBottomCenterOf(step).add(0, 0.2, 0);
+            traceLine(level, viewers, ROUTE_DUST, previous, next, 0.5, budget);
+            previous = next;
+        }
+    }
+
+    private static void traceDot(ServerLevel level, List<ServerPlayer> viewers, ParticleOptions particle,
+                                 Vec3 at, int[] budget) {
+        if (budget[0]-- <= 0) {
+            return;
+        }
+        for (ServerPlayer viewer : viewers) {
+            level.sendParticles(viewer, particle, true, at.x, at.y, at.z, 1, 0.0, 0.0, 0.0, 0.0);
+        }
+    }
+
+    // A dotted line, one dot every `spacing` blocks
+    private static void traceLine(ServerLevel level, List<ServerPlayer> viewers, ParticleOptions particle,
+                                  Vec3 from, Vec3 to, double spacing, int[] budget) {
+        double length = from.distanceTo(to);
+        int dots = Math.max(1, (int) (length / spacing));
+        for (int i = 1; i < dots && budget[0] > 0; i++) {
+            traceDot(level, viewers, particle, from.lerp(to, (double) i / dots), budget);
+        }
+    }
+
     public int getHunger() {
         return this.hunger;
+    }
+
+    // How fast this baby is growing, as a fraction of vanilla's pace (0.5 = twice as long)
+    public float getGrowthRate() {
+        float hungerFactor = this.hunger >= FULL_HUNGER ? 1.0f
+                : STARVING_GROWTH_FACTOR + (1.0f - STARVING_GROWTH_FACTOR) * this.hunger / FULL_HUNGER;
+        return BABY_GROWTH_RATE * hungerFactor;
     }
 
     public boolean isHungry() {
@@ -615,9 +781,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     private void consume(int value) {
         this.hunger = Math.min(MAX_HUNGER, this.hunger + value);
-        if (this.isBaby()) {
-            this.ageUp(value * GROWTH_SECONDS_PER_HUNGER, true);
-        }
         this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
     }
 
@@ -913,7 +1076,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 s -> this.canEat(s) && this.canEatStashItem(s), s -> !s.is(SWEETS));
         if (!food.isEmpty()) {
             this.eat(food);
-            this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
         }
         return food;
     }
@@ -925,15 +1087,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             return;
         }
         ItemStack carried = this.getMainHandItem();
-        boolean ate = false;
         while (!carried.isEmpty() && this.hunger < HAUL_EAT_HUNGER && hungerValue(carried) > 0
                 && (!carried.is(SWEETS) || this.hunger <= STARVING_HUNGER)) {
             this.eat(carried);
             carried.shrink(1);
-            ate = true;
-        }
-        if (ate) {
-            this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
         }
         if (carried.isEmpty()) {
             this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
