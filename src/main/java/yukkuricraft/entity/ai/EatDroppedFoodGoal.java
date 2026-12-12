@@ -3,16 +3,17 @@ package yukkuricraft.entity.ai;
 import net.minecraft.core.particles.ItemParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import yukkuricraft.entity.YukkuriEntity;
 
-import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
-// Finds edible items lying on the ground nearby, walks to one and eats a single item from it.
+// Finds edible items lying on the ground nearby and walks to one. Near home (or when starving) it eats a single item;
+// farther from its nest it picks the food up instead, to carry home and munch-munch there.
 // What counts as edible is decided by YukkuriEntity.canEat (any food, plus the yukkuri_edible tag).
 // The nest stash is separate: see EatStashGoal.
 @SuppressWarnings("resource") // Level needs no closing
@@ -46,6 +47,9 @@ public class EatDroppedFoodGoal extends Goal {
 
         if (!mob.isHungry() || mob.isRainyWeather()) {
             return false;
+        }
+        if (mob.isCarryingFood() && mob.prefersMunchAtHome()) {
+            return false; // already has food to take home: StoreFoodGoal goes first
         }
 
         // hasPickUpDelay: wait until a thrown item has landed instead of chasing it through the air
@@ -99,6 +103,22 @@ public class EatDroppedFoodGoal extends Goal {
 
     private void eat() {
         ItemStack stack = target.getItem();
+
+        // Away from home and not starving: pick it up and carry it home to munch-munch there (see StoreFoodGoal)
+        if (mob.prefersMunchAtHome()) {
+            int amount = Math.min(stack.getCount(), mob.getCarryLimit());
+            if (mob.tryCarry(stack.copyWithCount(amount))) {
+                mob.rememberFood(target.blockPosition());
+                if (stack.getCount() <= amount) {
+                    target.discard();
+                } else {
+                    target.setItem(stack.copyWithCount(stack.getCount() - amount));
+                }
+                mob.playSound(SoundEvents.ITEM_PICKUP, 0.5f, 1.0f);
+                target = null;
+                return;
+            }
+        }
 
         if (mob.level() instanceof ServerLevel serverLevel) {
             serverLevel.sendParticles(new ItemParticleOption(ParticleTypes.ITEM, stack),

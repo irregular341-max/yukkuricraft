@@ -27,7 +27,7 @@ import java.util.function.Predicate;
 public class NestStash extends SavedData {
     private static final String DATA_NAME = "yukkuricraft_nest_stash";
     public static final int MAX_SLOTS = 9;   // storage slots in a nest (one row of a chest)
-    public static final int MAX_STACK = 32;  // most items in one slot (less for items that stack lower)
+    public static final int MAX_STACK = 16;  // most items in one slot (less for items that stack lower)
 
     private final Map<Long, List<ItemStack>> stashes = new HashMap<>();
     // Nests someone has lived at, and for how many loaded ticks nobody has since (see NestUpkeep)

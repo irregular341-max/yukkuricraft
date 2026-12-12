@@ -147,9 +147,10 @@ public class ExploreForFoodGoal extends Goal {
         }
     }
 
-    // Can't get there: count the area as looked at so it doesn't keep trying it
+    // Can't get there: the waypoint it's at is a dead end for exploring, and the area is written off for a
+    // while. (Counting it as explored would make the areas behind it look reachable, and it would try each.)
     private void giveUp() {
-        mob.markAreaExplored(target);
+        mob.markDeadEnd(target);
         if (DEBUG) {
             System.out.println("[ExploreForFoodGoal] gave up on " + target);
         }

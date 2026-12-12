@@ -5,7 +5,8 @@ public enum TraceMode {
     ALL("everything"),
     ROUTE("the route it's following only"),
     WAYPOINTS("waypoints only"),
-    HUNTING_GROUNDS("Mr. Hunting Grounds only");
+    HUNTING_GROUNDS("Mr. Hunting Grounds only"),
+    DEAD_ENDS("dead ends only");
 
     private final String label;
 
@@ -42,5 +43,10 @@ public enum TraceMode {
 
     public boolean showsWaypoints() {
         return this == ALL || this == WAYPOINTS;
+    }
+
+    // The waypoints labelled dead ends (orange columns)
+    public boolean showsDeadEnds() {
+        return this == ALL || this == WAYPOINTS || this == DEAD_ENDS;
     }
 }

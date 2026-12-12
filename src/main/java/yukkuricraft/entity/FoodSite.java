@@ -12,6 +12,8 @@ public final class FoodSite {
     public int fails;
     public long lastVisit;     // game time of the last trip here
     public long depletedUntil; // after coming up empty, it's left alone until this game time
+    public int known;          // the biggest pile of one kind of food it saw here (see Abundance)
+    public long surveyed;      // game time it last counted the food here, 0 if it never has
 
     public FoodSite(BlockPos pos) {
         this.pos = pos;
@@ -23,7 +25,30 @@ public final class FoodSite {
         copy.fails = this.fails;
         copy.lastVisit = this.lastVisit;
         copy.depletedUntil = this.depletedUntil;
+        copy.known = this.known;
+        copy.surveyed = this.surveyed;
         return copy;
+    }
+
+    public boolean isSurveyed() {
+        return this.surveyed > 0;
+    }
+
+    public Abundance abundance() {
+        return Abundance.of(this.known);
+    }
+
+    // It has counted the food here: the biggest pile of one kind
+    public void seen(int biggestPile, long now) {
+        this.known = biggestPile;
+        this.surveyed = now;
+    }
+
+    // It took some food from here, so there is less than it last counted
+    public void tookSome() {
+        if (this.known > 0) {
+            this.known--;
+        }
     }
 
     // Higher is better: a rich, reliable site outranks one that has let it down
@@ -40,6 +65,8 @@ public final class FoodSite {
         tag.putInt("Fails", this.fails);
         tag.putLong("Visit", this.lastVisit);
         tag.putLong("Depleted", this.depletedUntil);
+        tag.putInt("Known", this.known);
+        tag.putLong("Surveyed", this.surveyed);
         return tag;
     }
 
@@ -49,6 +76,8 @@ public final class FoodSite {
         site.fails = tag.getInt("Fails");
         site.lastVisit = tag.getLong("Visit");
         site.depletedUntil = tag.getLong("Depleted");
+        site.known = tag.getInt("Known");
+        site.surveyed = tag.getLong("Surveyed");
         return site;
     }
 }

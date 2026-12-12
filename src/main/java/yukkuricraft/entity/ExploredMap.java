@@ -17,6 +17,9 @@ public final class ExploredMap {
     private static final int MAX_CELLS = 256;
 
     private final Map<Long, Long> visited = new HashMap<>(); // cell -> game time of the last visit
+    // Cells it tried to get to and couldn't (walled off, across water...): cell -> game time it gave up. They aren't
+    // explored, so they don't open up the cells behind them either. They're skipped until they've expired.
+    private final Map<Long, Long> blocked = new HashMap<>();
 
     public static int cellOf(int coordinate) {
         return Math.floorDiv(coordinate, CELL);
@@ -32,6 +35,38 @@ public final class ExploredMap {
 
     public void clear() {
         visited.clear();
+        blocked.clear();
+    }
+
+    public int blockedCount() {
+        return blocked.size();
+    }
+
+    // It couldn't get to this area: write it off, without counting it as explored
+    public void markBlocked(BlockPos pos, long now) {
+        blocked.put(key(cellOf(pos.getX()), cellOf(pos.getZ())), now);
+        while (blocked.size() > MAX_CELLS) {
+            long oldestKey = 0;
+            long oldestTime = Long.MAX_VALUE;
+            for (Map.Entry<Long, Long> entry : blocked.entrySet()) {
+                if (entry.getValue() < oldestTime) {
+                    oldestTime = entry.getValue();
+                    oldestKey = entry.getKey();
+                }
+            }
+            blocked.remove(oldestKey);
+        }
+    }
+
+    // Throws away cells whose memory has run out: they count as unexplored (or reachable) again anyway
+    public void pruneExpired(long now, long expiry, long blockedExpiry) {
+        visited.values().removeIf(time -> now - time >= expiry);
+        blocked.values().removeIf(time -> now - time >= blockedExpiry);
+    }
+
+    public boolean isBlocked(int cellX, int cellZ, long now, long expiry) {
+        Long time = blocked.get(key(cellX, cellZ));
+        return time != null && now - time < expiry;
     }
 
     public void markVisited(BlockPos pos, long now) {
@@ -63,6 +98,9 @@ public final class ExploredMap {
         for (Map.Entry<Long, Long> entry : other.visited.entrySet()) {
             visited.merge(entry.getKey(), entry.getValue(), Long::max);
         }
+        for (Map.Entry<Long, Long> entry : other.blocked.entrySet()) {
+            blocked.merge(entry.getKey(), entry.getValue(), Long::max);
+        }
         trim();
     }
 
@@ -70,7 +108,7 @@ public final class ExploredMap {
     // of `around`, and as close to `from` as possible (with a little randomness). Null if there isn't one.
     // `usable` lets the caller rule out cells (for example, ones in chunks that aren't loaded).
     @Nullable
-    public BlockPos pickFrontier(BlockPos from, BlockPos around, long now, long expiry, int radiusCells,
+    public BlockPos pickFrontier(BlockPos from, BlockPos around, long now, long expiry, long blockedExpiry, int radiusCells,
                                  RandomSource random, Predicate<BlockPos> usable) {
         int centerX = cellOf(around.getX());
         int centerZ = cellOf(around.getZ());
@@ -81,7 +119,7 @@ public final class ExploredMap {
             for (int dz = -radiusCells; dz <= radiusCells; dz++) {
                 int cellX = centerX + dx;
                 int cellZ = centerZ + dz;
-                if (isExplored(cellX, cellZ, now, expiry)) {
+                if (isExplored(cellX, cellZ, now, expiry) || isBlocked(cellX, cellZ, now, blockedExpiry)) {
                     continue;
                 }
                 boolean touchesKnown = isExplored(cellX + 1, cellZ, now, expiry)
@@ -113,6 +151,21 @@ public final class ExploredMap {
 
     public long[] saveTimes() {
         return visited.keySet().stream().mapToLong(visited::get).toArray();
+    }
+
+    public long[] saveBlockedKeys() {
+        return blocked.keySet().stream().mapToLong(Long::longValue).toArray();
+    }
+
+    public long[] saveBlockedTimes() {
+        return blocked.keySet().stream().mapToLong(blocked::get).toArray();
+    }
+
+    public void loadBlocked(long[] keys, long[] times) {
+        blocked.clear();
+        for (int i = 0; i < keys.length && i < times.length; i++) {
+            blocked.put(keys[i], times[i]);
+        }
     }
 
     public void load(long[] keys, long[] times) {

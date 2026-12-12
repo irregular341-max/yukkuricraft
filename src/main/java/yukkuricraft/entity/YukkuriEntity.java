@@ -44,6 +44,7 @@ import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
@@ -126,9 +127,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double PKOKURI_HEALTH = 6.0;
     private static final double YUKKURI_HEALTH = 8.0;
 
-    // Hunger bar: 0 = starving, MAX_HUNGER = full. It drops 1 point every HUNGER_DECAY_TICKS (1200 = 1 minute).
+    // Hunger bar: 0 = starving, MAX_HUNGER = full. A full bar lasts a baby one day and an adult three days
+    // (a day is 24000 ticks), so adults lose 1 point every 3600 ticks and babies every 1200. At 0 it starves.
     private static final int MAX_HUNGER = 20;
-    private static final int HUNGER_DECAY_TICKS = 1200;
+    private static final int ADULT_HUNGER_DECAY_TICKS = 3 * 24000 / MAX_HUNGER;
+    private static final int BABY_HUNGER_DECAY_TICKS = 24000 / MAX_HUNGER;
+    private static final int STARVE_DAMAGE_INTERVAL = 80;   // at hunger 0 it loses 1 health this often, like a starving player
+    private static final float STARVE_DAMAGE = 1.0f;
     // Babies grow up slowly: at best pace (well fed) a newborn takes 4 in-game days to become an adolescent and an
     // adolescent another 4 to become an adult. Eating doesn't speed that up. A hungry baby grows slower still: full (FULL_HUNGER) is the normal pace, and it drops
     // steadily to STARVING_GROWTH_FACTOR of that when it's starving.
@@ -183,6 +188,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Food stash at the nest: kept with the world in NestStash (not as item entities, so nothing can cull it).
     // Babies eat from it. Adults only do when nearly starving, pregnant or just given birth.
     public static final int CARRY_LIMIT = 8;            // most items carried in one trip
+    private static final double MUNCH_HOME_DISTANCE_SQR = 64.0; // farther than 8 blocks from the nest: carry food home
     private static final int STOCK_UP_HUNGER = 14;      // adults only collect food once they're this full
     private static final int PERIODIC_FEED_HUNGER = 10;   // a lone parent comes back to feed once a baby is this hungry
     private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
@@ -214,6 +220,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double WAYPOINT_SPACING_SQR = 36.0;   // a new waypoint every 6 blocks
     private static final double WAYPOINT_LINK_MAX_SQR = 256.0; // only link waypoints 16 blocks apart or less
     private static final double WAYPOINT_REACHED_SQR = 9.0;    // within 3 blocks of a waypoint counts as reached
+    private static final int ROUTE_STALE_TICKS = 40;           // a route nobody has walked for this long is dropped
     private static final int ROUTE_REPLAN_TICKS = 100;         // plan the route again this often
     private static final double ROUTE_START_RADIUS_SQR = 576.0; // look for a waypoint to start from within 24 blocks
     private static final double ROUTE_TARGET_RADIUS_SQR = 64.0; // and one within 8 blocks of the destination
@@ -229,6 +236,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Exploring: which cells of the world it has been to, and for how long that counts
     private static final int EXPLORE_CHECK_INTERVAL = 20;
     private static final long EXPLORED_EXPIRY = 36000;         // 30 minutes, then the area is worth another look
+    private static final long DEAD_END_EXPIRY = 5 * 24000L;    // dead ends and blocked-off areas are remembered for 5 days
+    private static final double DEAD_END_LABEL_RANGE_SQR = 144.0; // a dead end is labelled on the waypoint within 12 blocks
     private static final int EXPLORE_RADIUS_CELLS = 10;        // explores up to this many cells (12 blocks each) from home
 
     // Food memory: places a Yukkuri has found food, so it (and its mate) can come back
@@ -237,6 +246,17 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double TRIP_MIN_DISTANCE = 10.0;   // nearer than this, the normal food goals handle it
     private static final int TRIP_HUNGER = 10;              // at or below this, a hungry adult sets off for food
     private static final int TRIP_STASH_THRESHOLD = 24;     // a full adult keeps fetching food until the stash holds this much
+    private static final long SITE_BLOCKED_REST_TICKS = 1200;   // rest after a trip that couldn't get there (1 minute)
+    private static final int SITE_LOOK_RANGE = 8;               // how far from a hunting ground it checks for food
+    private static final int SITE_LOOK_HEIGHT = 3;
+    private static final long SOME_RETURN_WAIT_TICKS = 12000;    // a ground with only a little left is left to grow back for half a day
+    private static final double LOTS_SCORE_BONUS = 3.0;          // grounds with lots of food are favoured...
+    private static final double LOTS_AND_LOTS_SCORE_BONUS = 6.0; // ...and ones with lots and lots even more
+    private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
+    private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
+    private static final int MAX_GROUNDS_SHOWN = 5;             // the gohei lists this many hunting grounds
+    private static final int MEMORY_TIDY_INTERVAL = 1200;        // tidies its map memory this often (1 minute)
+    private static final int MEMORY_TIDY_TESTS = 40;             // waypoint pairs checked for merging per tidy-up
     private static final int MAX_SITE_FAILS = 3;            // a site that comes up empty this many times in a row is forgotten
     private static final long SITE_BACKOFF_TICKS = 3600;    // first wait after coming up empty; it doubles each time
 
@@ -279,6 +299,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private final List<BlockPos> route = new ArrayList<>();
     @Nullable
     private BlockPos routeTarget;
+    private int routeUsedTick;                                // the last tick a goal walked along the route
     private int nextRoutePlanTick;
     @Nullable
     private BlockPos lastReachedWaypoint;                      // the last waypoint of the route it got to
@@ -288,6 +309,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Places food was found (by this Yukkuri or its mate). Saved with the entity.
     private final List<FoodSite> foodSites = new ArrayList<>();
     private int lastFoodEventTick = -1000000;
+    @Nullable
+    private FoodSite tripInvitation;   // a hunting ground its partner invited it to (see inviteMateTo)
+    private int tripInvitationUntil;
 
     // Pregnancy. Saved with the entity.
     // Who feeds the little ones at this nest (see updateFeeding). Babies can't eat the stash while a parent lives.
@@ -391,6 +415,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             tag.putLongArray("ExploredKeys", this.explored.saveKeys());
             tag.putLongArray("ExploredTimes", this.explored.saveTimes());
         }
+        if (this.explored.blockedCount() > 0) {
+            tag.putLongArray("BlockedKeys", this.explored.saveBlockedKeys());
+            tag.putLongArray("BlockedTimes", this.explored.saveBlockedTimes());
+        }
+        tag.putLongArray("DeadEnds", this.waypoints.saveDeadEnds());
         if (!this.foodSites.isEmpty()) {
             ListTag sites = new ListTag();
             for (FoodSite site : this.foodSites) {
@@ -431,7 +460,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.waypoints.load(tag.getLongArray("WaypointPos"), tag.getIntArray("WaypointLinks"),
                 this.level().getGameTime());
         this.lastWaypoint = null;
+        this.waypoints.loadDeadEnds(tag.getLongArray("DeadEnds"));
         this.explored.load(tag.getLongArray("ExploredKeys"), tag.getLongArray("ExploredTimes"));
+        this.explored.loadBlocked(tag.getLongArray("BlockedKeys"), tag.getLongArray("BlockedTimes"));
         this.foodSites.clear();
         ListTag sites = tag.getList("FoodSites", Tag.TAG_COMPOUND);
         for (int i = 0; i < sites.size(); i++) {
@@ -559,11 +590,21 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
             updateSpeedForStage();
             updateHealthForStage();
-            int hungerTicks = this.pregnant ? HUNGER_DECAY_TICKS / PREGNANT_HUNGER_FACTOR : HUNGER_DECAY_TICKS;
+            int hungerTicks = this.isBaby() ? BABY_HUNGER_DECAY_TICKS : ADULT_HUNGER_DECAY_TICKS;
+            if (this.pregnant) {
+                hungerTicks /= PREGNANT_HUNGER_FACTOR;
+            }
             if (this.tickCount % hungerTicks == 0 && this.hunger > 0) {
                 this.hunger--;
             }
+            if (this.hunger <= 0 && this.tickCount % STARVE_DAMAGE_INTERVAL == 0) {
+                this.hurt(this.damageSources().starve(), STARVE_DAMAGE); // starving kills
+            }
             this.tickPregnancy();
+            if (!this.route.isEmpty() && this.tickCount - this.routeUsedTick > ROUTE_STALE_TICKS) {
+                this.route.clear(); // no goal is following it any more (it found food, or turned to something else)
+                this.routeTarget = null;
+            }
             if (this.traceTicks > 0) {
                 this.traceTicks--;
                 if (this.tickCount % TRACE_INTERVAL == 0) {
@@ -578,6 +619,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
             if (this.tickCount % WAYPOINT_INTERVAL == 0) {
                 this.updateWaypoints();
+            }
+            if ((this.tickCount + this.getId()) % MEMORY_TIDY_INTERVAL == 0) {
+                this.tidyMapMemory();
             }
             if (this.tickCount % EXPLORE_CHECK_INTERVAL == 0 && !this.isNewborn()) {
                 this.explored.markVisited(this.blockPosition(), this.level().getGameTime());
@@ -638,6 +682,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int TRACE_PARTICLE_BUDGET = 500; // most particles drawn per redraw
     private static final DustParticleOptions ROUTE_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.1f, 0.1f), 1.8f);
     private static final DustParticleOptions MAP_DUST = new DustParticleOptions(new Vector3f(0.2f, 0.55f, 1.0f), 1.3f);
+    private static final DustParticleOptions DEAD_END_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.6f, 0.0f), 3.0f);
     private static final DustParticleOptions NODE_DUST = new DustParticleOptions(new Vector3f(0.6f, 0.85f, 1.0f), 2.6f);
 
     // Called when a player right-clicks this Yukkuri with a gohei: reads out what it knows, and turns the
@@ -684,21 +729,35 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         player.sendSystemMessage(Component.literal("Breeding: " + this.breedingStatus()));
         if (this.isBaby() && this.homeNestPos != null) {
             player.sendSystemMessage(Component.literal(this.orphaned
-                    ? "Fed by: nobody, its parents are gone, so it eats the stash itself"
-                    : "Fed by: its parents (it can't eat the stash itself)"));
+                    ? "Fed by: nobody, its parents are gone, so it munch-munches the stash itself"
+                    : "Fed by: its parents (it can't munch-munch the stash itself)"));
         } else if (this.feedRole == FeedRole.KEEPER) {
             player.sendSystemMessage(Component.literal("Feeding the little ones: keeping house, staying home to feed them"));
         } else if (this.feedRole == FeedRole.PERIODIC) {
             player.sendSystemMessage(Component.literal("Feeding the little ones: coming back to feed them"));
         }
+        player.sendSystemMessage(Component.literal("Foraging: " + this.foragingStatus()));
         player.sendSystemMessage(Component.literal("Doing: " + this.describeGoals()
                 + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to " + describePos(this.routeTarget, player))));
         if (!this.getMainHandItem().isEmpty()) {
             player.sendSystemMessage(Component.literal("Carrying: " + this.getMainHandItem().getCount() + " "
                     + this.getMainHandItem().getHoverName().getString()));
         }
+        long now = this.level().getGameTime();
         player.sendSystemMessage(Component.literal("Remembers " + this.foodSites.size() + " Mr. Hunting Ground(s) and "
-                + this.waypoints.size() + " waypoint(s)"));
+                + this.waypoints.size() + " waypoint(s), " + this.waypoints.countDeadEnds(now, DEAD_END_EXPIRY)
+                + " of them dead ends, and " + this.explored.blockedCount() + " area(s) it can't get to"));
+        int shown = 0;
+        for (FoodSite site : this.foodSites) {
+            if (shown++ >= MAX_GROUNDS_SHOWN) {
+                break;
+            }
+            String amount = site.isSurveyed() ? site.abundance().label() : "not sure how much";
+            boolean resting = now < site.depletedUntil || (site.isSurveyed()
+                    && site.abundance().ordinal() <= Abundance.SOME.ordinal() && now - site.surveyed < SOME_RETURN_WAIT_TICKS);
+            player.sendSystemMessage(Component.literal("  Mr. Hunting Ground " + describePos(site.pos, player) + ": "
+                    + amount + (resting ? " (waiting for it to grow back)" : "")));
+        }
         player.sendSystemMessage(Component.literal(this.traceTicks > 0
                 ? "Showing its paths while you hold the gohei (use again to hide)"
                 : "Path display off"));
@@ -731,14 +790,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return "a place to dig exists nearby; it checks every few seconds";
     }
 
-    // Names of the AI goals running right now, e.g. "RevisitFood, EatDropped": what it's up to
+    // Names of the AI goals running right now, e.g. "RevisitFood, Munch-munch DroppedFood": what it's up to. Shown by the gohei, which says "munch-munch" for eating.
     private String describeGoals() {
         List<String> names = new ArrayList<>();
         for (WrappedGoal wrapped : this.goalSelector.getAvailableGoals()) {
             if (wrapped.isRunning()) {
                 Class<?> type = wrapped.getGoal().getClass();
                 String name = type.getSimpleName().isEmpty() ? type.getSuperclass().getSimpleName() : type.getSimpleName();
-                names.add(name.replace("Goal", ""));
+                names.add(name.replace("Goal", "").replaceFirst("^Eat", "Munch-munch "));
             }
         }
         return names.isEmpty() ? "idle" : String.join(", ", names);
@@ -880,6 +939,34 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return food;
     }
 
+    // What it's doing about food, or why it isn't going for any: the same checks the food goals make
+    private String foragingStatus() {
+        if (this.isBaby()) {
+            return "babies don't forage";
+        }
+        if (this.nestPos == null) {
+            return "no nest to come back to, so it doesn't set off";
+        }
+        if (this.shouldStayHome()) {
+            return this.isRainyWeather() ? "staying in because it's raining"
+                    : "staying home (night, pregnant, or keeping house for the little ones)";
+        }
+        if (!this.needsFood()) {
+            return "doesn't need food right now (hunger " + this.hunger + ")";
+        }
+        if (!this.foodSites.isEmpty() && this.pickFoodSite() != null) {
+            return "heading for a Mr. Hunting Ground";
+        }
+        String why = this.foodSites.isEmpty() ? "no Mr. Hunting Grounds known"
+                : "its Mr. Hunting Grounds are resting (empty, or only a little left to grow back)";
+        if (!this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) {
+            return why + ", and it won't explore with mobGriefing off";
+        }
+        return this.pickExploreTarget() == null
+                ? why + ", and nowhere is left to explore (everything in range is explored or blocked off; it tries again as the memory wears off)"
+                : why + ", so it will explore somewhere new";
+    }
+
     // Why it can't breed right now, or "ready"
     private String breedingStatus() {
         if (this.isBaby()) {
@@ -952,6 +1039,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         List<ServerPlayer> homeViewers = new ArrayList<>();
         List<ServerPlayer> siteViewers = new ArrayList<>();
         List<ServerPlayer> mapViewers = new ArrayList<>();
+        List<ServerPlayer> deadEndViewers = new ArrayList<>();
         for (ServerPlayer player : level.players()) {
             TraceMode mode = GoheiItem.modeOf(player);
             if (mode == null || player.distanceToSqr(this) > TRACE_VIEW_RANGE * TRACE_VIEW_RANGE) {
@@ -968,6 +1056,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
             if (mode.showsWaypoints()) {
                 mapViewers.add(player);
+            }
+            if (mode.showsDeadEnds()) {
+                deadEndViewers.add(player);
             }
         }
 
@@ -1003,11 +1094,17 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 }
             }
         }
-        if (!mapViewers.isEmpty()) {
+        if (!mapViewers.isEmpty() || !deadEndViewers.isEmpty()) {
             for (WaypointMap.Node node : this.waypoints.getNodes()) {
                 Vec3 from = Vec3.atBottomCenterOf(node.pos).add(0, 0.2, 0);
-                traceDot(level, mapViewers, NODE_DUST, from.add(0, 0.3, 0), budget);
-                for (WaypointMap.Node other : node.links) {
+                if (node.isDeadEnd(level.getGameTime(), DEAD_END_EXPIRY)) { // orange: it got nowhere exploring on from here
+                    for (int i = 0; i < 3; i++) {
+                        traceDot(level, deadEndViewers, DEAD_END_DUST, from.add(0, 0.3 + 0.4 * i, 0), budget);
+                    }
+                } else if (!mapViewers.isEmpty()) {
+                    traceDot(level, mapViewers, NODE_DUST, from.add(0, 0.3, 0), budget);
+                }
+                for (WaypointMap.Node other : mapViewers.isEmpty() ? List.<WaypointMap.Node>of() : node.links) {
                     if (System.identityHashCode(node) < System.identityHashCode(other)) { // each link once
                         traceLine(level, mapViewers, MAP_DUST, from, Vec3.atBottomCenterOf(other.pos).add(0, 0.2, 0), 0.75, budget);
                     }
@@ -1422,6 +1519,15 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
     }
 
+    // Away from home and not starving? Then food is carried back to the nest to munch-munch there, rather than eaten
+    // where it lies. Starving Yukkuri, those without a nest, babies and those already near home eat straight away.
+    public boolean prefersMunchAtHome() {
+        return !this.isBaby()
+                && this.nestPos != null
+                && this.hunger > STARVING_HUNGER
+                && this.distanceToSqr(Vec3.atCenterOf(this.nestPos)) > MUNCH_HOME_DISTANCE_SQR;
+    }
+
     // Well-fed adults with a nest collect food for it, until the stash is full
     public boolean wantsToStockUp() {
         return !this.isBaby()
@@ -1771,6 +1877,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         } else {
             site.wins = Math.min(site.wins + 1, 20);
             site.fails = 0;
+            site.tookSome(); // there is a little less here than it last counted
         }
     }
 
@@ -1809,6 +1916,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     mine.fails = other.fails;
                     mine.depletedUntil = other.depletedUntil;
                     mine.lastVisit = other.lastVisit;
+                }
+                if (other.surveyed > mine.surveyed) {
+                    mine.known = other.known;
+                    mine.surveyed = other.surveyed;
                 }
             }
         }
@@ -1871,7 +1982,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (now < site.depletedUntil) {
                 continue; // it came up empty recently: leave it alone for a while
             }
-            double score = site.quality() - distance / 32.0;
+            Abundance abundance = site.abundance();
+            if (site.isSurveyed() && abundance.ordinal() <= Abundance.SOME.ordinal()
+                    && now - site.surveyed < SOME_RETURN_WAIT_TICKS && this.hunger > STARVING_HUNGER) {
+                continue; // it only left a little there: wait for it to grow back, unless it's starving
+            }
+            double score = site.quality() - distance / 32.0
+                    + (abundance == Abundance.LOTS_AND_LOTS ? LOTS_AND_LOTS_SCORE_BONUS
+                    : abundance == Abundance.LOTS ? LOTS_SCORE_BONUS : 0.0);
             if (score > bestScore) {
                 bestScore = score;
                 best = site;
@@ -1896,6 +2014,110 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             return;
         }
         site.depletedUntil = now + (SITE_BACKOFF_TICKS << (site.fails - 1));
+    }
+
+    // The trip couldn't reach the site. Not a sign that it is empty, so no failure is counted: just a short rest
+    public void noteTripBlocked(FoodSite site) {
+        long now = this.level().getGameTime();
+        site.lastVisit = now;
+        site.depletedUntil = Math.max(site.depletedUntil, now + SITE_BLOCKED_REST_TICKS);
+    }
+
+    // Free to go along on a partner's trip: an adult at its nest with no litter to look after (no babies, not
+    // pregnant), who is allowed out and would actually gather food there.
+    private boolean isFreeToJoinTrip() {
+        return !this.isBaby() && this.nestPos != null && !this.pregnant && this.postpartumTicks <= 0
+                && !this.shouldStayHome() && countLitters(this.level(), this.nestPos) == 0
+                && (this.hunger >= STOCK_UP_HUNGER || this.hunger <= TRIP_HUNGER)
+                && countStash(this.level(), this.nestPos) < STASH_CAPACITY;
+    }
+
+    // Heading for a hunting ground with lots and lots of food: tells its partner, if it has one at the nest and
+    // neither has babies to look after, so the two can bring back more in one trip
+    public void inviteMateTo(FoodSite site) {
+        if (this.nestPos == null || !this.isFreeToJoinTrip()) {
+            return;
+        }
+        for (YukkuriEntity mate : getNestOccupants(this.level(), this.nestPos)) {
+            if (mate == this || mate.isBaby() || mate.tripInvitation != null
+                    || this.distanceToSqr(mate) > INVITE_RANGE_SQR || !mate.isFreeToJoinTrip()) {
+                continue;
+            }
+            mate.mergeFoodMemory(List.of(site));
+            FoodSite theirs = mate.findSiteNear(site.pos);
+            if (theirs != null) {
+                mate.tripInvitation = theirs;
+                mate.tripInvitationUntil = mate.tickCount + INVITE_TICKS;
+            }
+        }
+    }
+
+    // The ground its partner invited it to, if it can still go (the invitation is used up by asking)
+    @Nullable
+    public FoodSite takeTripInvitation() {
+        FoodSite site = this.tripInvitation;
+        this.tripInvitation = null;
+        if (site == null || this.tickCount > this.tripInvitationUntil || !this.isFreeToJoinTrip()
+                || !this.foodSites.contains(site)) {
+            return null;
+        }
+        return site;
+    }
+
+    // Still free to carry on with a trip it was invited on
+    public boolean canKeepJoiningTrip() {
+        return this.isFreeToJoinTrip();
+    }
+
+    // Counts the food around a Mr. Hunting Ground and remembers the biggest pile of any one kind: loose items of a
+    // kind add up, and so do plants of a kind (see Abundance for what counts as lots). Used when it arrives, and to
+    // tell a ground that is really empty from one the food goals just haven't got to yet.
+    public Abundance surveyFood(FoodSite site) {
+        Level level = this.level();
+        BlockPos center = site.pos;
+        Map<Object, Integer> counts = new HashMap<>();
+        AABB area = new AABB(center).inflate(SITE_LOOK_RANGE, SITE_LOOK_HEIGHT, SITE_LOOK_RANGE);
+        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, area,
+                entity -> entity.isAlive() && hungerValue(entity.getItem()) > 0)) {
+            counts.merge(item.getItem().getItem(), item.getItem().getCount(), Integer::sum);
+        }
+        for (BlockPos pos : BlockPos.betweenClosed(
+                center.offset(-SITE_LOOK_RANGE, -SITE_LOOK_HEIGHT, -SITE_LOOK_RANGE),
+                center.offset(SITE_LOOK_RANGE, SITE_LOOK_HEIGHT, SITE_LOOK_RANGE))) {
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (blockHungerValue(state) > 0 || isForageable(state)) {
+                counts.merge(state.getBlock(), 1, Integer::sum);
+            }
+        }
+        int biggest = 0;
+        for (int count : counts.values()) {
+            biggest = Math.max(biggest, count);
+        }
+        site.seen(biggest, level.getGameTime());
+        return site.abundance();
+    }
+
+    // Tidies its memory of the map: merges waypoints that are the same place, forgets dangling ones nobody uses,
+    // and throws away explored and blocked areas whose memory has run out
+    private void tidyMapMemory() {
+        long now = this.level().getGameTime();
+        List<BlockPos> keep = new ArrayList<>();
+        keep.add(this.blockPosition());
+        keep.add(this.getHomePos());
+        keep.add(this.nestPos);
+        for (FoodSite site : this.foodSites) {
+            keep.add(site.pos);
+        }
+        WaypointMap.Result result = this.waypoints.compact(now, DEAD_END_EXPIRY, this::isSameSpot,
+                MEMORY_TIDY_TESTS, keep.toArray(new BlockPos[0]));
+        if (!result.replaced().isEmpty()) {
+            this.lastWaypoint = result.resolve(this.lastWaypoint);
+            this.rejectedWaypoints.clear();
+        }
+        this.explored.pruneExpired(now, EXPLORED_EXPIRY, DEAD_END_EXPIRY);
     }
 
     // ---- Walking safely, and remembering the way home ----
@@ -2109,6 +2331,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.route.isEmpty()) {
             return false;
         }
+        this.routeUsedTick = this.tickCount;
         BlockPos next = this.route.getFirst();
         if (!this.walkTo(next.getX() + 0.5, next.getY(), next.getZ() + 0.5, speed, 2)) {
             this.handleBlockedWaypoint(next);
@@ -2157,13 +2380,25 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public BlockPos pickExploreTarget() {
         Level level = this.level();
         BlockPos around = this.nestPos != null ? this.nestPos : this.blockPosition();
-        return this.explored.pickFrontier(this.blockPosition(), around, level.getGameTime(), EXPLORED_EXPIRY,
+        return this.explored.pickFrontier(this.blockPosition(), around, level.getGameTime(), EXPLORED_EXPIRY, DEAD_END_EXPIRY,
                 EXPLORE_RADIUS_CELLS, this.random, level::isLoaded); // only places in loaded chunks
     }
 
-    // Marks an area as looked at (also used to write off places it can't get to, so it stops trying them)
+    // Marks an area as looked at
     public void markAreaExplored(BlockPos pos) {
         this.explored.markVisited(pos, this.level().getGameTime());
+    }
+
+    // It couldn't get to this area, so it can't explore any further this way: the waypoint it was at is labelled a
+    // dead end, and the area is written off for a while. That keeps it from trying new areas beyond it one after
+    // another (they'd all be blocked off too). Both wear off after a while, in case the way gets opened up.
+    public void markDeadEnd(BlockPos blocked) {
+        long now = this.level().getGameTime();
+        this.explored.markBlocked(blocked, now);
+        WaypointMap.Node here = this.waypoints.nearest(this.blockPosition(), DEAD_END_LABEL_RANGE_SQR);
+        if (here != null) {
+            this.waypoints.markDeadEnd(here, now);
+        }
     }
 
     // Ready pairs start courting by themselves, no player needed. Both partners go into love mode together;

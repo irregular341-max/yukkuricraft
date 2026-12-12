@@ -25,6 +25,13 @@ public final class WaypointMap {
         public long lastUsed;
         public int failures;   // times the Yukkuri couldn't get to it; too many and it's forgotten
         public int avoidUntil; // after a failure it's skipped until this tick (the owner's tick count)
+        public long deadEndSince = -1; // game time it was labelled a dead end (exploring on from here got nowhere), or -1
+
+        // Exploring from here found nothing reachable. The label wears off after `expiry` ticks, since the way
+        // on may have been opened up since.
+        public boolean isDeadEnd(long now, long expiry) {
+            return deadEndSince >= 0 && now - deadEndSince < expiry;
+        }
 
         private Node(BlockPos pos, long lastUsed) {
             this.pos = pos;
@@ -35,7 +42,23 @@ public final class WaypointMap {
     private static final int MAX_NODES = 200;
     private static final double MERGE_RADIUS_SQR = 25.0; // a new waypoint within 5 blocks of an old one reuses it
 
+    private static final long STALE_TICKS = 72000;  // a dangling waypoint unused for 3 days is forgotten
+    private static final long ORPHAN_TICKS = 12000; // one with no links at all goes after half a day
+
     private final List<Node> nodes = new ArrayList<>();
+
+    // What compact() did. `replaced` maps each waypoint that went away to the one it was merged into (null if it was
+    // simply forgotten), so the owner can fix any reference it still holds.
+    public record Result(int merged, int dropped, Map<Node, Node> replaced) {
+        @Nullable
+        public Node resolve(@Nullable Node node) {
+            Node current = node;
+            while (current != null && replaced.containsKey(current)) {
+                current = replaced.get(current);
+            }
+            return current;
+        }
+    }
 
     public int size() {
         return nodes.size();
@@ -52,6 +75,21 @@ public final class WaypointMap {
 
     public void clear() {
         nodes.clear();
+    }
+
+    // Labels a waypoint a dead end: it couldn't explore any further from here
+    public void markDeadEnd(Node node, long now) {
+        node.deadEndSince = now;
+    }
+
+    public int countDeadEnds(long now, long expiry) {
+        int count = 0;
+        for (Node node : nodes) {
+            if (node.isDeadEnd(now, expiry)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     @Nullable
@@ -142,6 +180,90 @@ public final class WaypointMap {
         }
     }
 
+    private static boolean isProtected(Node node, BlockPos[] keep) {
+        for (BlockPos spot : keep) {
+            if (spot != null && node.pos.distSqr(spot) <= MERGE_RADIUS_SQR) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Tidies the graph so route planning stays cheap as the map grows:
+    //  - forgets waypoints nobody has used for ages, but only dangling ones (a dead-end branch or a lone waypoint),
+    //    never one in the middle of a route, so the map can't be cut in two
+    //  - merges waypoints that are really the same place (close together with nothing in between), joining their links
+    //  - lets old dead-end labels lapse
+    // Waypoints near `keep` (home, nest, hunting grounds, where it is now) are never forgotten.
+    // `mergeTests` caps how many pairs are checked, so a tidy-up never takes long.
+    public Result compact(long now, long deadEndExpiry, BiPredicate<BlockPos, BlockPos> sameSpot, int mergeTests,
+                          BlockPos... keep) {
+        Map<Node, Node> replaced = new HashMap<>();
+        int dropped = 0;
+        int merged = 0;
+
+        for (Node node : new ArrayList<>(nodes)) {
+            if (node.deadEndSince >= 0 && now - node.deadEndSince >= deadEndExpiry) {
+                node.deadEndSince = -1;
+            }
+            long idle = now - node.lastUsed;
+            boolean stale = (node.links.size() <= 1 && idle > STALE_TICKS)
+                    || (node.links.isEmpty() && idle > ORPHAN_TICKS);
+            if (stale && !isProtected(node, keep)) {
+                remove(node);
+                replaced.put(node, null);
+                dropped++;
+            }
+        }
+
+        List<Node> snapshot = new ArrayList<>(nodes);
+        Set<Node> gone = new HashSet<>();
+        int tests = 0;
+        for (int i = 0; i < snapshot.size() && tests < mergeTests; i++) {
+            Node a = snapshot.get(i);
+            if (gone.contains(a)) {
+                continue;
+            }
+            for (int j = i + 1; j < snapshot.size() && tests < mergeTests; j++) {
+                Node b = snapshot.get(j);
+                if (gone.contains(b) || a.pos.distSqr(b.pos) > MERGE_RADIUS_SQR) {
+                    continue;
+                }
+                tests++;
+                if (!sameSpot.test(a.pos, b.pos)) {
+                    continue;
+                }
+                boolean keepA = isProtected(a, keep) == isProtected(b, keep)
+                        ? a.lastUsed >= b.lastUsed : isProtected(a, keep);
+                Node survivor = keepA ? a : b;
+                Node other = keepA ? b : a;
+                absorb(survivor, other);
+                remove(other);
+                gone.add(other);
+                replaced.put(other, survivor);
+                merged++;
+                if (other == a) {
+                    break; // a is gone, move on to the next waypoint
+                }
+            }
+        }
+        return new Result(merged, dropped, replaced);
+    }
+
+    // Folds `other` into `survivor`: its links, and the freshest of what it knew
+    private void absorb(Node survivor, Node other) {
+        for (Node linked : new ArrayList<>(other.links)) {
+            if (linked != survivor) {
+                link(survivor, linked);
+            }
+        }
+        survivor.lastUsed = Math.max(survivor.lastUsed, other.lastUsed);
+        survivor.failures = Math.min(survivor.failures, other.failures);
+        survivor.avoidUntil = Math.min(survivor.avoidUntil, other.avoidUntil);
+        survivor.deadEndSince = (survivor.deadEndSince >= 0 && other.deadEndSince >= 0)
+                ? Math.max(survivor.deadEndSince, other.deadEndSince) : -1; // only a dead end if both agree
+    }
+
     // The shortest chain of waypoints from one to the other (by walking distance along the links),
     // or null if they aren't connected
     @Nullable
@@ -223,6 +345,31 @@ public final class WaypointMap {
             }
         }
         return pairs.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    // Dead-end labels as pairs: the waypoint's position, then the time it was labelled
+    public long[] saveDeadEnds() {
+        List<Long> pairs = new ArrayList<>();
+        for (Node node : nodes) {
+            if (node.deadEndSince >= 0) {
+                pairs.add(node.pos.asLong());
+                pairs.add(node.deadEndSince);
+            }
+        }
+        return pairs.stream().mapToLong(Long::longValue).toArray();
+    }
+
+    // Call after load: puts the labels back on the waypoints at those positions
+    public void loadDeadEnds(long[] pairs) {
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            BlockPos pos = BlockPos.of(pairs[i]);
+            for (Node node : nodes) {
+                if (node.pos.equals(pos)) {
+                    node.deadEndSince = pairs[i + 1];
+                    break;
+                }
+            }
+        }
     }
 
     public void load(long[] positions, int[] links, long now) {

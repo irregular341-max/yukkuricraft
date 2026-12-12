@@ -3,6 +3,7 @@ package yukkuricraft.entity.ai;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.phys.Vec3;
+import yukkuricraft.entity.Abundance;
 import yukkuricraft.entity.FoodSite;
 import yukkuricraft.entity.YukkuriEntity;
 
@@ -14,7 +15,7 @@ import java.util.EnumSet;
 //
 // It follows the waypoints it knows (see YukkuriEntity.followRouteTo) and walks the rest directly.
 // The trip only handles getting there. Once the Yukkuri arrives, the usual goals take over (eat blocks, pick up
-// food, harvest crops, carry it home along the trail it left on the way out). If it arrives and finds nothing,
+// food, harvest crops, carry it home along the trail it left on the way out). If it arrives, looks around and finds nothing in sight,
 // the site is marked as a failure, and sites that keep failing are forgotten.
 //
 // This goal has a low priority so that finding food on the way, or at the site, always interrupts it.
@@ -22,7 +23,7 @@ public class RevisitFoodGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
     private static final boolean DEBUG = false;
 
-    private static final double ARRIVE_DISTANCE_SQR = 36.0; // 6 blocks: close enough for the food goals to see it
+    private static final double ARRIVE_DISTANCE_SQR = 6.25; // 2.5 blocks: it counts as having been to a hunting ground only once it is really there
     private static final double NEAR_PATHING_RANGE = 40.0;  // beyond this, head in its direction instead of planning the route
     private static final int LINGER_TICKS = 100;            // how long to look around after arriving
     private static final int TIME_LIMIT = 6000;             // give up on a trip after 5 minutes
@@ -46,6 +47,7 @@ public class RevisitFoodGoal extends Goal {
     private double bestDistance;
     private boolean done;
     private boolean reported;
+    private boolean invited; // going along on a partner's trip rather than setting off by itself
 
     public RevisitFoodGoal(YukkuriEntity mob, double speed) {
         this.mob = mob;
@@ -65,6 +67,14 @@ public class RevisitFoodGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        // Its partner found a ground with lots and lots of food and asked it along: no waiting around
+        FoodSite invitation = mob.takeTripInvitation();
+        if (invitation != null && canGrief()) {
+            this.site = invitation;
+            this.invited = true;
+            return true;
+        }
+        this.invited = false;
         if (cooldown > 0) {
             cooldown--;
             return false;
@@ -82,7 +92,7 @@ public class RevisitFoodGoal extends Goal {
     public boolean canContinueToUse() {
         return !done && site != null && totalTicks < TIME_LIMIT
                 && !mob.shouldStayHome() && canGrief()
-                && (phase == Phase.SEARCH || mob.wantsFoodTrip());
+                && (phase == Phase.SEARCH || (invited ? mob.canKeepJoiningTrip() : mob.wantsFoodTrip()));
     }
 
     @Override
@@ -96,6 +106,9 @@ public class RevisitFoodGoal extends Goal {
         done = false;
         reported = false;
         bestDistance = Math.sqrt(mob.distanceToSqr(Vec3.atCenterOf(site.pos)));
+        if (!invited && site.isSurveyed() && site.abundance() == Abundance.LOTS_AND_LOTS) {
+            mob.inviteMateTo(site); // lots and lots: bring the partner too, to carry more home
+        }
         if (DEBUG) {
             System.out.println("[RevisitFoodGoal] start: site=" + site.pos + " wins=" + site.wins
                     + " fails=" + site.fails + " distance=" + bestDistance);
@@ -105,9 +118,10 @@ public class RevisitFoodGoal extends Goal {
     @Override
     public void stop() {
         mob.getNavigation().stop();
-        // Interrupted while looking around (usually because it found food and a food goal took over)
-        if (phase == Phase.SEARCH && !reported && site != null) {
-            report(mob.getLastFoodEventTick() >= arrivedTick);
+        // Interrupted while looking around (a food goal took over, or rain, night or a hungry baby called it home).
+        // Only a find counts: being interrupted before it finished looking says nothing about the site being empty.
+        if (phase == Phase.SEARCH && !reported && site != null && mob.getLastFoodEventTick() >= arrivedTick) {
+            report(true);
         }
     }
 
@@ -122,7 +136,9 @@ public class RevisitFoodGoal extends Goal {
                 report(true);
                 done = true;
             } else if (++lingerTicks >= LINGER_TICKS) {
-                report(false);
+                // Nothing eaten or picked up while it looked around, but is there food in sight that the food goals
+                // simply haven't got to (their search is on a timer)? Only a place with none counts as empty.
+                report(mob.surveyFood(site) != Abundance.NONE);
                 done = true;
             }
             return;
@@ -133,6 +149,7 @@ public class RevisitFoodGoal extends Goal {
             phase = Phase.SEARCH;
             arrivedTick = mob.tickCount;
             lingerTicks = 0;
+            mob.surveyFood(site); // count what's here before it starts eating it
             mob.getNavigation().stop();
             return;
         }
@@ -160,15 +177,20 @@ public class RevisitFoodGoal extends Goal {
         if (distance > NEAR_PATHING_RANGE) {
             // Too far to plan the whole route: head its way, and the path planner gets as far as it can each time
             mob.getNavigation().moveTo(target.x, target.y, target.z, speed);
-        } else if (!mob.walkTo(target.x, target.y, target.z, speed, 3)) {
+        } else if (!mob.walkTo(target.x, target.y, target.z, speed, 1)) {
             if (++noRouteCount >= MAX_NO_ROUTE) {
                 giveUp(); // no walkable route: a fence or a cliff is in the way
             }
         }
     }
 
+    // Couldn't get there (a fence, a cliff, a long detour). That says nothing about whether there is food, so the site
+    // isn't marked as empty: it is only left alone for a short while.
     private void giveUp() {
-        report(false);
+        if (!reported && site != null) {
+            reported = true;
+            mob.noteTripBlocked(site);
+        }
         done = true;
     }
 

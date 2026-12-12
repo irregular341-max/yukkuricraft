@@ -134,9 +134,15 @@ public class EatBlocksGoal extends Goal {
                 level.destroyBlock(target, true, mob);
             }
         } else {
-            // false = no item drops: it's eaten, not harvested
-            level.destroyBlock(target, false, mob);
-            mob.eatBlock(state);
+            if (mob.prefersMunchAtHome() && YukkuriEntity.isForageable(state) && !YukkuriEntity.isGrass(state)) {
+                // Far from home and not starving: harvest it so it drops as food, which EatDroppedFoodGoal
+                // then picks up and carries home to munch-munch there
+                level.destroyBlock(target, true, mob);
+            } else {
+                // false = no item drops: it's eaten, not harvested
+                level.destroyBlock(target, false, mob);
+                mob.eatBlock(state);
+            }
         }
         mob.rememberFood(target); // remember where this was, to come back to
         target = null; // goal ends; it starts again if it still wants more
