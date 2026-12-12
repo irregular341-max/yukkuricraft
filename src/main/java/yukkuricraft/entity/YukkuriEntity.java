@@ -83,6 +83,7 @@ import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
+import yukkuricraft.entity.ai.FeedYoungGoal;
 import yukkuricraft.entity.ai.CollectFoodGoal;
 import yukkuricraft.entity.ai.EatBlocksGoal;
 import yukkuricraft.entity.ai.EatStashGoal;
@@ -183,6 +184,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Babies eat from it. Adults only do when nearly starving, pregnant or just given birth.
     public static final int CARRY_LIMIT = 8;            // most items carried in one trip
     private static final int STOCK_UP_HUNGER = 14;      // adults only collect food once they're this full
+    private static final int PERIODIC_FEED_HUNGER = 10;   // a lone parent comes back to feed once a baby is this hungry
     private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
     private static final int STARVING_HUNGER = 4;       // adults may eat from the stash at or below this
     private static final int HAUL_EAT_HUNGER = FULL_HUNGER; // at home, an adult tops up from its own haul until this full
@@ -288,6 +290,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private int lastFoodEventTick = -1000000;
 
     // Pregnancy. Saved with the entity.
+    // Who feeds the little ones at this nest (see updateFeeding). Babies can't eat the stash while a parent lives.
+    public enum FeedRole { NONE, KEEPER, PERIODIC }
+
+    private FeedRole feedRole = FeedRole.NONE;
+    private boolean orphaned;                 // a baby whose parents have all died: it eats the stash itself
     private boolean pregnant;
     private int gestationTicks;
     private int litterSize;
@@ -503,6 +510,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(1, new SeekShelterFromRainGoal(this, 1.25));
         this.goalSelector.addGoal(1, new LeaveWaterGoal(this, 1.4));
         this.goalSelector.addGoal(2, new PanicGoal(this, 1.25));
+        this.goalSelector.addGoal(2, new FeedYoungGoal(this, 1.0));
         this.goalSelector.addGoal(3, new GoToNestGoal(this, 1.0));
         this.goalSelector.addGoal(3, new GoHomeGoal(this, 1.0));
         this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
@@ -674,6 +682,15 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     + ", " + describeYoung(this.level(), this.homeNestPos)));
         }
         player.sendSystemMessage(Component.literal("Breeding: " + this.breedingStatus()));
+        if (this.isBaby() && this.homeNestPos != null) {
+            player.sendSystemMessage(Component.literal(this.orphaned
+                    ? "Fed by: nobody, its parents are gone, so it eats the stash itself"
+                    : "Fed by: its parents (it can't eat the stash itself)"));
+        } else if (this.feedRole == FeedRole.KEEPER) {
+            player.sendSystemMessage(Component.literal("Feeding the little ones: keeping house, staying home to feed them"));
+        } else if (this.feedRole == FeedRole.PERIODIC) {
+            player.sendSystemMessage(Component.literal("Feeding the little ones: coming back to feed them"));
+        }
         player.sendSystemMessage(Component.literal("Doing: " + this.describeGoals()
                 + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to " + describePos(this.routeTarget, player))));
         if (!this.getMainHandItem().isEmpty()) {
@@ -777,6 +794,90 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public static String describeFamily(Level level, BlockPos nest) {
         int adults = getNestOccupants(level, nest).size();
         return adults + (adults == 1 ? " adult, " : " adults, ") + describeYoung(level, nest);
+    }
+
+    // ---- Feeding the little ones ----
+
+    // Babies can't eat the stash while a parent lives (they have to be fed), and a hungry baby needs food from
+    // someone. Runs every couple of seconds:
+    //  - a baby works out whether it's an orphan (no adult lives at its birth nest);
+    //  - an adult works out its feeding role. If the nest has two parents, one of them (the keeper) stays home to
+    //    feed the babies while the other forages. The keeper is the one who's pregnant, else the lowest id, and
+    //    never one who's starving. With one parent, it comes back to feed them whenever a baby gets hungry.
+    //    Nobody keeps house when there's nothing in the stash to feed them with: then everyone goes foraging.
+    private void updateFeeding(Level level) {
+        this.feedRole = FeedRole.NONE;
+        if (this.isBaby()) {
+            this.orphaned = this.homeNestPos != null && getNestOccupants(level, this.homeNestPos).isEmpty();
+            return;
+        }
+        if (this.nestPos == null || this.hunger <= STARVING_HUNGER) {
+            return;
+        }
+        List<YukkuriEntity> young = livingYoung(level, this.nestPos);
+        if (young.stream().noneMatch(y -> y.hunger < FULL_HUNGER) || !this.hasFoodForYoung()) {
+            return;
+        }
+        List<YukkuriEntity> parents = getNestOccupants(level, this.nestPos);
+        if (parents.size() >= 2) {
+            YukkuriEntity keeper = null;
+            for (YukkuriEntity parent : parents) {
+                if (parent.hunger <= STARVING_HUNGER) {
+                    continue;
+                }
+                if (keeper == null || (parent.pregnant && !keeper.pregnant)
+                        || (parent.pregnant == keeper.pregnant && parent.getUUID().compareTo(keeper.getUUID()) < 0)) {
+                    keeper = parent;
+                }
+            }
+            if (keeper == this) {
+                this.feedRole = FeedRole.KEEPER;
+            }
+        } else if (young.stream().anyMatch(y -> y.hunger <= PERIODIC_FEED_HUNGER)) {
+            this.feedRole = FeedRole.PERIODIC;
+        }
+    }
+
+    public FeedRole getFeedRole() {
+        return this.feedRole;
+    }
+
+    // Is there anything in this nest's stash a baby could eat?
+    public boolean hasFoodForYoung() {
+        return this.nestPos != null && this.level() instanceof ServerLevel level
+                && NestStash.get(level).hasEatable(this.nestPos, s -> hungerValue(s) > 0);
+    }
+
+    public boolean isHungryYoung(YukkuriEntity baby) {
+        return baby.hunger < FULL_HUNGER;
+    }
+
+    // The hungriest baby born at this nest that isn't full yet
+    @Nullable
+    public YukkuriEntity pickHungryYoung() {
+        if (this.nestPos == null) {
+            return null;
+        }
+        YukkuriEntity hungriest = null;
+        for (YukkuriEntity baby : livingYoung(this.level(), this.nestPos)) {
+            if (this.isHungryYoung(baby) && (hungriest == null || baby.hunger < hungriest.hunger)) {
+                hungriest = baby;
+            }
+        }
+        return hungriest;
+    }
+
+    // Takes one item out of the stash and feeds it to this baby (sweets first, they're for the little ones).
+    // Returns what it fed (empty if the stash had nothing it could eat).
+    public ItemStack feedYoung(YukkuriEntity baby) {
+        if (this.nestPos == null || !(this.level() instanceof ServerLevel level)) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack food = NestStash.get(level).takeOne(this.nestPos, baby::canEat, s -> s.is(SWEETS));
+        if (!food.isEmpty()) {
+            baby.eat(food);
+        }
+        return food;
     }
 
     // Why it can't breed right now, or "ready"
@@ -1223,6 +1324,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (home != null && level instanceof ServerLevel serverLevel) {
             NestStash.get(serverLevel).markInhabited(home); // tells NestUpkeep someone still lives there
         }
+        this.updateFeeding(level);
         if (this.nestPos == null) {
             if (!this.isBaby()) {
                 this.trySettle();
@@ -1264,15 +1366,21 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Adults may eat the stash only when nearly starving, or while pregnant or just after giving birth.
-    // Babies always may.
+    // Babies may only once both parents are dead; until then they have to be fed.
     public boolean canEatStash() {
-        return this.isBaby() || this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
+        if (this.isBaby()) {
+            return this.orphaned; // otherwise a parent feeds it (see FeedYoungGoal)
+        }
+        return this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
     }
 
-    // May this Yukkuri eat this particular item from the stash? Babies eat anything. An adult who is starving
+    // May this Yukkuri eat this particular item from the stash? Orphaned babies eat anything. An adult who is starving
     // eats anything. A pregnant or new-mother adult eats the stash too, but leaves the sweets for the little ones.
     public boolean canEatStashItem(ItemStack stack) {
-        if (this.isBaby() || this.hunger <= STARVING_HUNGER) {
+        if (this.isBaby()) {
+            return this.orphaned;
+        }
+        if (this.hunger <= STARVING_HUNGER) {
             return true;
         }
         return this.canEatStash() && !stack.is(SWEETS);
@@ -2108,11 +2216,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return time >= NIGHT_START && time < NIGHT_END;
     }
 
-    // Must be at home right now: it's night and there's a home to be in, or this one is pregnant and
-    // waits at the nest. GoHomeGoal brings them home, and they stay there.
+    // Must be at home right now: it's night and there's a home to be in, this one is pregnant and
+    // waits at the nest, or it is the parent who stays home to feed the little ones. GoHomeGoal brings them home, and they stay there.
     public boolean mustBeHome() {
         BlockPos home = this.getHomePos();
-        return home != null && (this.isNightTime() || (this.pregnant && this.nestPos != null));
+        return home != null && (this.isNightTime() || (this.pregnant && this.nestPos != null)
+                || this.feedRole == FeedRole.KEEPER);
     }
 
     // Stay where you are: it's raining, or it must be at home. The optional trips (foraging, collecting,
