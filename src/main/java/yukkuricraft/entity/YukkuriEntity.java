@@ -22,6 +22,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.AgeableMob;
@@ -89,6 +90,7 @@ import yukkuricraft.item.ModItems;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult), 1 per tick = 20 minutes total.
+@SuppressWarnings({"resource", "NullableProblems"}) // Level needs no closing; vanilla annotates its overrides
 public class YukkuriEntity extends Animal implements GeoEntity {
     private static final RawAnimation IDLE = RawAnimation.begin().thenLoop("animation.yukkuri.idle");
     private static final RawAnimation HOP = RawAnimation.begin().thenLoop("animation.yukkuri.hop");
@@ -265,9 +267,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private boolean pregnant;
     private int gestationTicks;
     private int litterSize;
-    @Nullable
     private static final float EYE_MUTATION_CHANCE = 0.05f;
+    @Nullable
     private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
+    @Nullable
     private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
     private long homeBlockedSince = -1;       // game time it first couldn't find a way home (-1 = it can)
     private long homeBlockedLast = -1;        // game time of its latest failed attempt
@@ -408,12 +411,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
         this.postpartumTicks = tag.getInt("Postpartum");
         if (tag.contains("Hunger")) {
-            this.hunger = Math.max(0, Math.min(MAX_HUNGER, tag.getInt("Hunger")));
+            this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
     }
 
     // Runs for spawn eggs, /summon and natural spawns
-    @Nullable
     @Override
     public SpawnGroupData finalizeSpawn(ServerLevelAccessor level, DifficultyInstance difficulty,
                                         MobSpawnType spawnType, @Nullable SpawnGroupData groupData) {
@@ -698,6 +700,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // A nest is our nest block or any carpet (CarpetBlock covers every vanilla carpet), or a block in the tag
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public static boolean isNestBlock(BlockState state) {
         return state.getBlock() instanceof CarpetBlock || state.is(NEST_BLOCKS);
     }
@@ -772,7 +775,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
         BlockPos origin = this.blockPosition();
         BlockPos bestNest = null;
-        bestDistance = Double.MAX_VALUE;
         int bestScore = -1;
         for (BlockPos pos : BlockPos.betweenClosed(
                 origin.offset(-NEST_SEARCH_RADIUS, -NEST_SEARCH_HEIGHT, -NEST_SEARCH_RADIUS),
@@ -873,11 +875,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 return;
             }
         }
-    }
-
-    @Nullable
-    public BlockPos getHomeNestPos() {
-        return this.homeNestPos;
     }
 
     // ---- Food collecting and the nest stash ----
@@ -1057,6 +1054,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         father.hunger = Math.max(0, father.hunger - BREEDING_COST_BASE);
     }
 
+    @SuppressWarnings("unused") // for the gohei and other displays
     public boolean isPregnant() {
         return this.pregnant;
     }
@@ -1156,6 +1154,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Puts items in hand, or adds them to what's already carried if it's the same thing. False if there's no room.
+    @SuppressWarnings("UnusedReturnValue")
     public boolean tryCarry(ItemStack stack) {
         ItemStack held = this.getMainHandItem();
         int limit = this.getCarryLimit();
@@ -1291,7 +1290,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Forget the least useful places once there are too many
     private void trimFoodSites() {
         while (this.foodSites.size() > MAX_FOOD_SITES) {
-            FoodSite worst = this.foodSites.get(0);
+            FoodSite worst = this.foodSites.getFirst();
             for (FoodSite site : this.foodSites) {
                 if (site.quality() < worst.quality()) {
                     worst = site;
@@ -1447,7 +1446,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Is there nothing solid between two spots?
     private boolean hasClearLine(BlockPos a, BlockPos b) {
         Level level = this.level();
-        if (!level.hasChunkAt(a) || !level.hasChunkAt(b)) {
+        if (!level.isLoaded(a) || !level.isLoaded(b)) {
             return false; // never reach into chunks that aren't loaded
         }
         Vec3 from = Vec3.atBottomCenterOf(a).add(0.0, 0.3, 0.0);
@@ -1555,7 +1554,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
         }
         if (end == null && !endCandidates.isEmpty()) {
-            end = endCandidates.get(0);
+            end = endCandidates.getFirst();
         }
         if (end == null) {
             return;
@@ -1588,7 +1587,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             int walk = this.walkDistance(this.route.get(1), 2);
             double straight = Math.sqrt(this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(1))));
             if (walk >= 0 && straight <= 16.0 && walk <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK) {
-                this.route.remove(0);
+                this.route.removeFirst();
             }
         }
     }
@@ -1603,8 +1602,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             this.planRoute(target);
         }
         while (!this.route.isEmpty()
-                && this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(0))) <= WAYPOINT_REACHED_SQR) {
-            BlockPos reached = this.route.remove(0); // reached it: on to the next one
+                && this.distanceToSqr(Vec3.atBottomCenterOf(this.route.getFirst())) <= WAYPOINT_REACHED_SQR) {
+            BlockPos reached = this.route.removeFirst(); // reached it: on to the next one
             this.lastReachedWaypoint = reached;
             WaypointMap.Node node = this.waypoints.nearest(reached, 1.0);
             if (node != null) {
@@ -1614,7 +1613,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.route.isEmpty()) {
             return false;
         }
-        BlockPos next = this.route.get(0);
+        BlockPos next = this.route.getFirst();
         if (!this.walkTo(next.getX() + 0.5, next.getY(), next.getZ() + 0.5, speed, 2)) {
             this.handleBlockedWaypoint(next);
         }
@@ -1663,7 +1662,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         Level level = this.level();
         BlockPos around = this.nestPos != null ? this.nestPos : this.blockPosition();
         return this.explored.pickFrontier(this.blockPosition(), around, level.getGameTime(), EXPLORED_EXPIRY,
-                EXPLORE_RADIUS_CELLS, this.random, level::hasChunkAt); // only places in loaded chunks
+                EXPLORE_RADIUS_CELLS, this.random, level::isLoaded); // only places in loaded chunks
     }
 
     // Marks an area as looked at (also used to write off places it can't get to, so it stops trying them)
@@ -1736,6 +1735,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // At home and hungry, with food in the nest stash it's allowed to eat: leave it to eat instead of
     // being sent back to the nest block
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     public boolean isFeedingAtHome() {
         BlockPos home = this.getHomePos();
         return home != null && this.isHungry() && this.canEatStash()
