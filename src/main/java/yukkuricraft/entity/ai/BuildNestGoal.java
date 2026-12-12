@@ -34,7 +34,6 @@ import java.util.Set;
 // Without a nest, a Yukkuri weighs its options by score: if a dirt burrow it could dig would rate higher than
 // the best free nest it could adopt (a carpet under leaves, say), it digs; otherwise it adopts (see
 // YukkuriEntity.trySettle). It does nothing if mobGriefing is off.
-@SuppressWarnings("resource") // Level needs no closing
 public class BuildNestGoal extends Goal {
     private static final int SEARCH_RANGE = YukkuriEntity.BURROW_SEARCH_RANGE;
     private static final int SEARCH_HEIGHT = YukkuriEntity.BURROW_SEARCH_HEIGHT;

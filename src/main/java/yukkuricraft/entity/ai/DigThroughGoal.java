@@ -33,7 +33,6 @@ import java.util.Map;
 // Every tunnel it digs becomes a link on its waypoint map, so from then on its routes use it. It does nothing if
 // mobGriefing is off. There are two copies of the goal: the HOME one has a high priority so it can interrupt the
 // failing walk home; the other handles the rest.
-@SuppressWarnings("resource") // Level needs no closing
 public class DigThroughGoal extends Goal {
     private static final int FOOD_RANGE = 8;
     private static final int FOOD_HEIGHT = 3;
@@ -97,7 +96,7 @@ public class DigThroughGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (!mob.canForage() || mob.tickCount < nextSearchTick || !mob.canGrief() || mob.getHunger() < MIN_HUNGER) {
+        if (mob.cannotForage() || mob.tickCount < nextSearchTick || !mob.canGrief() || mob.getHunger() < MIN_HUNGER) {
             return false;
         }
         nextSearchTick = mob.tickCount + (forHome ? HOME_SEARCH_INTERVAL : SEARCH_INTERVAL) + mob.getRandom().nextInt(20);

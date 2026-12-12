@@ -30,6 +30,7 @@ public final class DigPlanner {
     }
 
     // Dirt, grass, podzol, mud..., plus farmland and dirt paths
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted") // callers all ask "can't it be dug?"
     public static boolean isDiggable(BlockState state) {
         return state.is(BlockTags.DIRT) || state.is(Blocks.FARMLAND) || state.is(Blocks.DIRT_PATH);
     }
@@ -56,12 +57,11 @@ public final class DigPlanner {
                     if (!level.isLoaded(cell)) {
                         break;
                     }
-                    if (isOpen(level, cell)) {
-                        // already open: nothing to dig here
-                    } else if (dug.size() < MAX_DIG && isDiggable(level.getBlockState(cell)) && !nextToLiquid(level, cell)) {
+                    if (!isOpen(level, cell)) { // (a cell that is already open needs no digging)
+                        if (dug.size() >= MAX_DIG || !isDiggable(level.getBlockState(cell)) || nextToLiquid(level, cell)) {
+                            break; // stone, a fence post, water, or too many blocks: no way through
+                        }
                         dug.add(cell.immutable());
-                    } else {
-                        break; // stone, a fence post, water: no way through
                     }
                     BlockPos exit = from.relative(dir, step + 1);
                     if (dug.isEmpty() || !isOpen(level, exit)
@@ -81,6 +81,7 @@ public final class DigPlanner {
     }
 
     // Nothing there to bump into or swim in (a fence counts as something, though it isn't a full block)
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted") // callers all ask "is it blocked?"
     private static boolean isOpen(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
         return state.getCollisionShape(level, pos).isEmpty() && state.getFluidState().isEmpty();

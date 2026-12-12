@@ -1061,6 +1061,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // An orphan born a hunter (see bornHunter) that is hungry enough to go out after food
+    @SuppressWarnings("BooleanMethodIsAlwaysInverted") // callers all ask "is it not hunting?"
     public boolean isHuntingOrphan() {
         return this.bornHunter && this.orphaned && this.isBaby() && this.hunger <= TRIP_HUNGER;
     }
@@ -1070,9 +1071,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return this.isNewborn() && !this.isHuntingOrphan();
     }
 
-    // Grown-ups, and orphans that have decided to hunt, go and look for food
-    public boolean canForage() {
-        return !this.isBaby() || this.isHuntingOrphan();
+    // Babies stay put while grown-ups look for food, unless they are orphans out hunting
+    public boolean cannotForage() {
+        return this.isBaby() && !this.isHuntingOrphan();
     }
 
     // The wife keeps house; failing her (she is starving, or gone), a pregnant one, then the lower id
@@ -2358,7 +2359,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Does this Yukkuri want to go and get food? Hungry enough, or full and fetching food for the nest stash.
     // Needs a nest to come back to.
     public boolean needsFood() {
-        if (!this.canForage() || this.getHomePos() == null || this.shouldStayHome()) {
+        if (this.cannotForage() || this.getHomePos() == null || this.shouldStayHome()) {
             return false;
         }
         if (this.hunger <= TRIP_HUNGER) {
