@@ -1,0 +1,1847 @@
+package yukkuricraft.entity;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.RandomSource;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.MobSpawnType;
+import net.minecraft.world.entity.SpawnGroupData;
+import net.minecraft.world.entity.AgeableMob;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.BreedGoal;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.PanicGoal;
+import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
+import net.minecraft.world.entity.ai.goal.TemptGoal;
+import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.ServerLevelAccessor;
+import org.jetbrains.annotations.Nullable;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import software.bernie.geckolib.animatable.GeoEntity;
+import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
+import software.bernie.geckolib.animation.AnimatableManager;
+import software.bernie.geckolib.animation.AnimationController;
+import software.bernie.geckolib.animation.RawAnimation;
+import software.bernie.geckolib.util.GeckoLibUtil;
+import yukkuricraft.Yukkuricraft;
+import yukkuricraft.entity.ai.BuildNestGoal;
+import yukkuricraft.entity.ai.DisperseGoal;
+import yukkuricraft.entity.ai.CollectFoodGoal;
+import yukkuricraft.entity.ai.EatBlocksGoal;
+import yukkuricraft.entity.ai.ExploreForFoodGoal;
+import yukkuricraft.entity.ai.GoHomeGoal;
+import yukkuricraft.entity.ai.GoToNestGoal;
+import yukkuricraft.entity.ai.LeaveWaterGoal;
+import yukkuricraft.entity.ai.RevisitFoodGoal;
+import yukkuricraft.entity.ai.StoreFoodGoal;
+import yukkuricraft.entity.ai.EatDroppedFoodGoal;
+import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
+import yukkuricraft.item.ModItems;
+
+// Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
+// Babies start at age -24000 and count up to 0 (adult), 1 per tick = 20 minutes total.
+public class YukkuriEntity extends Animal implements GeoEntity {
+    private static final RawAnimation IDLE = RawAnimation.begin().thenLoop("animation.yukkuri.idle");
+    private static final RawAnimation HOP = RawAnimation.begin().thenLoop("animation.yukkuri.hop");
+
+    // Rain damage: RAIN_DAMAGE health every RAIN_DAMAGE_INTERVAL ticks (20 ticks = 1 second)
+    private static final int RAIN_DAMAGE_INTERVAL = 40;
+    private static final float RAIN_DAMAGE = 1.0f;
+
+    // Newborn (Pakokuri) while age is below this: the first 6000 ticks = 5 minutes of babyhood
+    private static final int NEWBORN_AGE_THRESHOLD = -18000;
+    private static final float NEWBORN_HITBOX_SCALE = 0.3f; // vanilla babies are 0.5
+
+    // Base movement speed for each stage (vanilla pig = 0.25, cow = 0.2)
+    private static final double PAKOKURI_SPEED = 0.1;
+    private static final double PKOKURI_SPEED = 0.15;
+    private static final double YUKKURI_SPEED = 0.2;
+
+    // Max health for each stage (2 health = 1 heart)
+    private static final double PAKOKURI_HEALTH = 4.0;
+    private static final double PKOKURI_HEALTH = 6.0;
+    private static final double YUKKURI_HEALTH = 8.0;
+
+    // Hunger bar: 0 = starving, MAX_HUNGER = full. It drops 1 point every HUNGER_DECAY_TICKS (1200 = 1 minute).
+    private static final int MAX_HUNGER = 20;
+    private static final int HUNGER_DECAY_TICKS = 1200;
+    // Seconds of growth a baby gains per hunger point eaten (an apple = 4 points = 12 seconds of 20 minutes)
+    private static final int GROWTH_SECONDS_PER_HUNGER = 3;
+
+    // Items a Yukkuri will eat besides anything with food properties: edit data/yukkuricraft/tags/item/yukkuri_edible.json
+    public static final TagKey<Item> EDIBLE = TagKey.create(Registries.ITEM,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_edible"));
+    // Treats (sweet berries, cake, cookies, sugar...): adults leave these in the stash for the little ones
+    // unless they're starving. The list is data/yukkuricraft/tags/item/yukkuri_sweets.json.
+    public static final TagKey<Item> SWEETS = TagKey.create(Registries.ITEM,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_sweets"));
+
+    // Blocks a Yukkuri will break and eat (crops are always included): data/yukkuricraft/tags/block/yukkuri_edible_blocks.json
+    public static final TagKey<Block> EDIBLE_BLOCKS = TagKey.create(Registries.BLOCK,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_edible_blocks"));
+
+    // A Yukkuri counts as "full" (ready to breed) from this hunger value up
+    private static final int FULL_HUNGER = 16;
+
+    // Reproduction: litter of 1 to 5. These are the weights for 1, 2, 3, 4 and 5 babies, so 3 is the most common.
+    private static final int[] LITTER_WEIGHTS = {10, 20, 40, 20, 10};
+    // Pregnancy: after mating, one parent carries the litter and waits at the nest until the birth.
+    // Both parents lose BREEDING_COST_BASE hunger at conception; the mother loses PER_BABY more per baby at birth.
+    private static final int BREEDING_COST_BASE = 3;
+    private static final int BREEDING_COST_PER_BABY = 1;
+    private static final int GESTATION_TICKS = 6000;         // 5 minutes
+    private static final int PREGNANCY_MIN_HUNGER = 8;       // the pregnancy only advances while at least this well fed
+    private static final int PREGNANT_HUNGER_FACTOR = 2;     // a pregnant Yukkuri gets hungry this many times faster
+    private static final int OVERDUE_BIRTH_TICKS = 2400;     // gives birth wherever it is if it can't get to the nest
+    private static final int POSTPARTUM_TICKS = 6000;        // after the birth it may still eat from the stash
+
+    // Carrying: most items in hand. Marisa carries more while she's wearing her hat.
+    private static final int HAT_CARRY_BONUS = 16;
+    // Grass dango are batched up: it carries them home once it has this many, or after a pause
+    private static final int DANGO_BATCH = 4;
+    private static final int DANGO_STORE_DELAY = 200;
+
+    // Water hurts: this much damage every interval while in water (rain has its own, gentler setting)
+    private static final int WATER_DAMAGE_INTERVAL = 20;
+    private static final float WATER_DAMAGE = 2.0f;
+
+    // Food stash at the nest: items lying near the nest that carry this tag and never despawn.
+    // Babies eat from it. Adults only do when nearly starving.
+    public static final String STASH_TAG = "yukkuricraft_stash";
+    public static final int CARRY_LIMIT = 8;            // most items carried in one trip
+    private static final int STOCK_UP_HUNGER = 14;      // adults only collect food once they're this full
+    private static final int STASH_RADIUS = 3;          // blocks around the nest that count as its stash
+    private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
+    private static final int STARVING_HUNGER = 4;       // adults may eat from the stash at or below this
+    private static final int HAUL_EAT_HUNGER = FULL_HUNGER; // at home, an adult tops up from its own haul until this full
+
+    // Abandoning a home it can't get back to: after this long without finding any way there, it gives up on it
+    private static final int ABANDON_AFTER_TICKS = 1200;    // 60 seconds
+    private static final int HOME_FAIL_GAP_TICKS = 200;     // a pause this long between failures starts the count again
+    private static final int ABANDONED_MEMORY_TICKS = 12000; // it won't take an abandoned nest back for 10 minutes
+
+    // Newborns (Pakokuri) stay within this many blocks of the nest they were born at. Nobody older has a
+    // leash: adolescents and adults roam as far as they like, because the trail they leave leads them home.
+    private static final int BABY_LEASH_RADIUS = 3;
+    // A young adult may not settle closer than this to the nest it was born at: it has to go and find new
+    // territory. See DisperseGoal.
+    private static final double DISPERSAL_DISTANCE = 32.0;
+    // How far a Yukkuri can plan a walking path in one go. The vanilla default is 16, which is short.
+    private static final double PATHFINDING_RANGE = 48.0;
+    // Night, as a time of day in ticks (0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight).
+    // With a nest, Yukkuri head home from NIGHT_START and stay until NIGHT_END.
+    private static final long NIGHT_START = 12500;
+    private static final long NIGHT_END = 23500;
+
+    // Waypoints: while it moves around, a Yukkuri remembers landmarks every few blocks and which ones it walked
+    // between. Going home (or anywhere else it's been) it finds the shortest chain of landmarks and walks from
+    // one to the next, finding its own way between them. See WaypointMap.
+    private static final int WAYPOINT_INTERVAL = 5;            // ticks between waypoint updates
+    private static final double WAYPOINT_SPACING_SQR = 36.0;   // a new waypoint every 6 blocks
+    private static final double WAYPOINT_LINK_MAX_SQR = 256.0; // only link waypoints 16 blocks apart or less
+    private static final double WAYPOINT_REACHED_SQR = 9.0;    // within 3 blocks of a waypoint counts as reached
+    private static final int ROUTE_REPLAN_TICKS = 100;         // plan the route again this often
+    private static final double ROUTE_START_RADIUS_SQR = 576.0; // look for a waypoint to start from within 24 blocks
+    private static final double ROUTE_TARGET_RADIUS_SQR = 64.0; // and one within 8 blocks of the destination
+    private static final double WAYPOINT_MERGE_SQR = 25.0;     // a waypoint within 5 blocks may be the same place...
+    private static final double MAZE_DETOUR_FACTOR = 2.0;      // ...but only if the walk to it isn't much longer than
+    private static final double MAZE_DETOUR_SLACK = 3.0;       //    the straight line (a wall in between means a long walk)
+    private static final int REJECT_CACHE_TICKS = 60;          // don't re-check a waypoint it just ruled out
+    private static final int NODE_AVOID_TICKS = 600;           // a waypoint it couldn't reach is skipped this long
+    private static final int MAX_NODE_FAILURES = 3;            // ...and forgotten after this many failures
+    private static final int ROUTE_START_CANDIDATES = 5;       // waypoints to compare when choosing where to start
+    private static final double HOME_CLOSE_SQR = 16.0;         // within 4 blocks of home it just walks there directly
+
+    // Exploring: which cells of the world it has been to, and for how long that counts
+    private static final int EXPLORE_CHECK_INTERVAL = 20;
+    private static final long EXPLORED_EXPIRY = 36000;         // 30 minutes, then the area is worth another look
+    private static final int EXPLORE_RADIUS_CELLS = 10;        // explores up to this many cells (12 blocks each) from home
+
+    // Food memory: places a Yukkuri has found food, so it (and its mate) can come back
+    private static final int MAX_FOOD_SITES = 8;            // it remembers this many places; the worst are forgotten
+    private static final double SITE_MERGE_RADIUS_SQR = 36.0; // finds within 6 blocks count as the same place
+    private static final double TRIP_MIN_DISTANCE = 10.0;   // nearer than this, the normal food goals handle it
+    private static final int TRIP_HUNGER = 10;              // at or below this, a hungry adult sets off for food
+    private static final int TRIP_STASH_THRESHOLD = 24;     // a full adult keeps fetching food until the stash holds this much
+    private static final int MAX_SITE_FAILS = 3;            // a site that comes up empty this many times in a row is forgotten
+    private static final long SITE_BACKOFF_TICKS = 3600;    // first wait after coming up empty; it doubles each time
+
+    // Breeding on their own: how often (in ticks) a ready pair checks whether to start courting
+    private static final int AUTO_BREED_INTERVAL = 100;
+
+    // Nests: any carpet or nest block counts, plus anything you add to this tag. It needs a roof above it.
+    public static final TagKey<Block> NEST_BLOCKS = TagKey.create(Registries.BLOCK,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "nest_blocks"));
+    private static final int NEST_SEARCH_RADIUS = 10;     // blocks sideways when looking for an unclaimed nest
+    private static final int NEST_SEARCH_HEIGHT = 3;      // blocks up and down
+    public static final int BURROW_SEARCH_RANGE = 8;      // how far it looks for a hillside to dig a burrow into
+    public static final int BURROW_SEARCH_HEIGHT = 2;
+    private static final int BUILD_MIN_HUNGER = 10;       // too hungry to dig a burrow below this
+    private static final int JOIN_SEARCH_RADIUS = 32;     // how far to look for a nest with a free place
+    private static final int NEST_LOOKUP_RADIUS = 48;     // how far to look for a nest's residents
+    private static final int NEST_MIN_SPACING = 8;        // nests must be at least this far apart
+    private static final int NEST_CHECK_INTERVAL = 40;    // ticks between nest checks (2 seconds)
+    private static final double BREEDING_NEST_RADIUS = 6; // both parents must be this close to the nest
+
+    private int hunger = MAX_HUNGER / 2;
+
+    // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
+    @Nullable
+    private BlockPos nestPos;
+
+    // The nest a baby was born at, where its parents keep the stash. Babies don't count as residents.
+    @Nullable
+    private BlockPos homeNestPos;
+
+    // The ground this Yukkuri knows: waypoints it has walked between, and the areas it has been to.
+    // Both are shared with its mate and learned from its parents. Saved with the entity.
+    private final WaypointMap waypoints = new WaypointMap();
+    @Nullable
+    private WaypointMap.Node lastWaypoint;
+    private final ExploredMap explored = new ExploredMap();
+
+    // The route it's following right now: a chain of waypoints to a destination
+    private final List<BlockPos> route = new ArrayList<>();
+    @Nullable
+    private BlockPos routeTarget;
+    private int nextRoutePlanTick;
+    @Nullable
+    private BlockPos lastReachedWaypoint;                      // the last waypoint of the route it got to
+    // Waypoints that are close by but not really the same place (across a wall), and until when to ignore them
+    private final Map<WaypointMap.Node, Integer> rejectedWaypoints = new HashMap<>();
+
+    // Places food was found (by this Yukkuri or its mate). Saved with the entity.
+    private final List<FoodSite> foodSites = new ArrayList<>();
+    private int lastFoodEventTick = -1000000;
+
+    // Pregnancy. Saved with the entity.
+    private boolean pregnant;
+    private int gestationTicks;
+    private int litterSize;
+    @Nullable
+    private static final float EYE_MUTATION_CHANCE = 0.05f;
+    private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
+    private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
+    private long homeBlockedSince = -1;       // game time it first couldn't find a way home (-1 = it can)
+    private long homeBlockedLast = -1;        // game time of its latest failed attempt
+    private final Map<BlockPos, Long> abandonedNests = new HashMap<>(); // nest -> game time it's forgotten
+    private int postpartumTicks;
+
+    private int lastCarryTick;   // when it last picked something up
+
+    // The client doesn't know a mob's exact age, so the server sends this flag for rendering
+    private static final EntityDataAccessor<Boolean> NEWBORN =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.BOOLEAN);
+
+    // Which kind of Yukkuri this is (Marisa, Reimu, ...), synced so the client can draw its hair
+    private static final EntityDataAccessor<Integer> TYPE =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+
+    // Which eye look this Yukkuri has, synced so the client can draw it
+    private static final EntityDataAccessor<Integer> EYES =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+
+    private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
+
+    public YukkuriEntity(EntityType<? extends Animal> type, Level level) {
+        super(type, level);
+        // Above 1.0 = always drops on death, whatever killed it, and never damaged
+        this.setDropChance(EquipmentSlot.HEAD, 2.0f);
+        // Food it's carrying also always drops if it dies
+        this.setDropChance(EquipmentSlot.MAINHAND, 2.0f);
+        // Water hurts them, so route planning treats it as something to go around
+        this.setPathfindingMalus(PathType.WATER, 16.0f);
+        this.setPathfindingMalus(PathType.WATER_BORDER, 8.0f);
+    }
+
+    public YukkuriType getYukkuriType() {
+        return YukkuriType.byId(this.entityData.get(TYPE));
+    }
+
+    public void setYukkuriType(YukkuriType type) {
+        this.entityData.set(TYPE, type.ordinal());
+    }
+
+    public EyeSet getEyeSet() {
+        return EyeSet.byId(this.entityData.get(EYES));
+    }
+
+    public void setEyeSet(EyeSet eyes) {
+        this.entityData.set(EYES, eyes.ordinal());
+    }
+
+    // True only for Ze Hat (used for rain protection)
+    public boolean isWearingHat() {
+        return this.getItemBySlot(EquipmentSlot.HEAD).is(ModItems.ZEHAT);
+    }
+
+    // Gives the Yukkuri its own type's accessory, if that type has one
+    private void putOnAccessory() {
+        Item accessory = this.getYukkuriType().getAccessory();
+        if (accessory != null) {
+            this.setItemSlot(EquipmentSlot.HEAD, new ItemStack(accessory));
+        }
+    }
+
+    @Override
+    public void addAdditionalSaveData(CompoundTag tag) {
+        super.addAdditionalSaveData(tag);
+        tag.putString("YukkuriType", this.getYukkuriType().getName());
+        tag.putString("EyeSet", this.getEyeSet().getName());
+        tag.putInt("Hunger", this.hunger);
+        if (this.nestPos != null) {
+            tag.putInt("NestX", this.nestPos.getX());
+            tag.putInt("NestY", this.nestPos.getY());
+            tag.putInt("NestZ", this.nestPos.getZ());
+        }
+        if (this.homeNestPos != null) {
+            tag.putInt("HomeX", this.homeNestPos.getX());
+            tag.putInt("HomeY", this.homeNestPos.getY());
+            tag.putInt("HomeZ", this.homeNestPos.getZ());
+        }
+        if (!this.waypoints.isEmpty()) {
+            tag.putLongArray("WaypointPos", this.waypoints.savePositions());
+            tag.putIntArray("WaypointLinks", this.waypoints.saveLinks());
+        }
+        if (this.explored.size() > 0) {
+            tag.putLongArray("ExploredKeys", this.explored.saveKeys());
+            tag.putLongArray("ExploredTimes", this.explored.saveTimes());
+        }
+        if (!this.foodSites.isEmpty()) {
+            ListTag sites = new ListTag();
+            for (FoodSite site : this.foodSites) {
+                sites.add(site.save());
+            }
+            tag.put("FoodSites", sites);
+        }
+        if (this.pregnant) {
+            tag.putBoolean("Pregnant", true);
+            tag.putInt("Gestation", this.gestationTicks);
+            tag.putInt("LitterSize", this.litterSize);
+            if (this.pregnancyPartnerType != null) {
+                tag.putString("PartnerType", this.pregnancyPartnerType.getName());
+            }
+            if (this.pregnancyPartnerEyes != null) {
+                tag.putString("PartnerEyes", this.pregnancyPartnerEyes.getName());
+            }
+        }
+        tag.putInt("Postpartum", this.postpartumTicks);
+    }
+
+    @Override
+    public void readAdditionalSaveData(CompoundTag tag) {
+        super.readAdditionalSaveData(tag);
+        if (tag.contains("YukkuriType")) {
+            this.setYukkuriType(YukkuriType.byName(tag.getString("YukkuriType")));
+        }
+        if (tag.contains("EyeSet")) {
+            this.setEyeSet(EyeSet.byName(tag.getString("EyeSet")));
+        }
+        if (tag.contains("NestX")) {
+            this.nestPos = new BlockPos(tag.getInt("NestX"), tag.getInt("NestY"), tag.getInt("NestZ"));
+        }
+        if (tag.contains("HomeX")) {
+            this.homeNestPos = new BlockPos(tag.getInt("HomeX"), tag.getInt("HomeY"), tag.getInt("HomeZ"));
+        }
+        this.waypoints.load(tag.getLongArray("WaypointPos"), tag.getIntArray("WaypointLinks"),
+                this.level().getGameTime());
+        this.lastWaypoint = null;
+        this.explored.load(tag.getLongArray("ExploredKeys"), tag.getLongArray("ExploredTimes"));
+        this.foodSites.clear();
+        ListTag sites = tag.getList("FoodSites", Tag.TAG_COMPOUND);
+        for (int i = 0; i < sites.size(); i++) {
+            this.foodSites.add(FoodSite.load(sites.getCompound(i)));
+        }
+        this.pregnant = tag.getBoolean("Pregnant");
+        this.gestationTicks = tag.getInt("Gestation");
+        this.litterSize = tag.getInt("LitterSize");
+        this.pregnancyPartnerType = tag.contains("PartnerType")
+                ? YukkuriType.byName(tag.getString("PartnerType")) : null;
+        this.pregnancyPartnerEyes = tag.contains("PartnerEyes")
+                ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
+        this.postpartumTicks = tag.getInt("Postpartum");
+        if (tag.contains("Hunger")) {
+            this.hunger = Math.max(0, Math.min(MAX_HUNGER, tag.getInt("Hunger")));
+        }
+    }
+
+    // Runs for spawn eggs, /summon and natural spawns
+    @Nullable
+    @Override
+    public SpawnGroupData finalizeSpawn(ServerLevelAccessor level, DifficultyInstance difficulty,
+                                        MobSpawnType spawnType, @Nullable SpawnGroupData groupData) {
+        SpawnGroupData data = super.finalizeSpawn(level, difficulty, spawnType, groupData);
+        this.setYukkuriType(YukkuriType.random(level.getRandom()));
+        this.setEyeSet(EyeSet.random(level.getRandom()));
+        this.putOnAccessory();
+        return data;
+    }
+
+    public static AttributeSupplier.Builder createAttributes() {
+        return Mob.createMobAttributes()
+                .add(Attributes.MAX_HEALTH, 8.0)
+                .add(Attributes.MOVEMENT_SPEED, 0.2)
+                .add(Attributes.FOLLOW_RANGE, PATHFINDING_RANGE);
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(NEWBORN, false);
+        builder.define(TYPE, YukkuriType.MARISA.ordinal());
+        builder.define(EYES, EyeSet.BASIC_EYES.ordinal());
+    }
+
+    public boolean isNewborn() {
+        return this.entityData.get(NEWBORN);
+    }
+
+    // Resize the hitbox when the stage changes
+    @Override
+    public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
+        if (NEWBORN.equals(key)) {
+            this.refreshDimensions();
+        }
+        super.onSyncedDataUpdated(key);
+    }
+
+    @Override
+    public float getAgeScale() {
+        return this.isNewborn() ? NEWBORN_HITBOX_SCALE : super.getAgeScale();
+    }
+
+    @Override
+    protected void registerGoals() {
+        this.goalSelector.addGoal(0, new FloatGoal(this));
+        this.goalSelector.addGoal(1, new SeekShelterFromRainGoal(this, 1.25));
+        this.goalSelector.addGoal(1, new LeaveWaterGoal(this, 1.4));
+        this.goalSelector.addGoal(2, new PanicGoal(this, 1.25));
+        this.goalSelector.addGoal(3, new GoToNestGoal(this, 1.0));
+        this.goalSelector.addGoal(3, new GoHomeGoal(this, 1.0));
+        this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
+        this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1));
+        this.goalSelector.addGoal(5, new EatBlocksGoal(this, 1.0, false));
+        this.goalSelector.addGoal(5, new StoreFoodGoal(this, 1.0));
+        this.goalSelector.addGoal(5, new TemptGoal(this, 1.1, this::isFood, false));
+        this.goalSelector.addGoal(6, new CollectFoodGoal(this, 1.0));
+        this.goalSelector.addGoal(6, new EatBlocksGoal(this, 1.0, true));
+        this.goalSelector.addGoal(6, new BuildNestGoal(this, 1.0));
+        this.goalSelector.addGoal(6, new DisperseGoal(this, 1.0));
+        // Set off for a remembered food site. Low priority, so any food found on the way takes over.
+        this.goalSelector.addGoal(7, new RevisitFoodGoal(this, 1.0));
+        this.goalSelector.addGoal(7, new ExploreForFoodGoal(this, 1.0));
+        // Don't wander while it's raining, or at night when it has a nest to be in. Wandering also
+        // respects the leash set in updateRestriction(), so it stays near home.
+        this.goalSelector.addGoal(7, new WaterAvoidingRandomStrollGoal(this, 1.0) {
+            @Override
+            public boolean canUse() {
+                return !YukkuriEntity.this.shouldStayHome() && super.canUse();
+            }
+        });
+        this.goalSelector.addGoal(8, new LookAtPlayerGoal(this, Player.class, 6.0f));
+        this.goalSelector.addGoal(9, new RandomLookAroundGoal(this));
+    }
+
+    @Override
+    public void aiStep() {
+        super.aiStep();
+
+        // Keep the newborn flag in step with the real age (server only; it syncs to clients)
+        if (!this.level().isClientSide()) {
+            boolean newborn = this.getAge() < NEWBORN_AGE_THRESHOLD;
+            if (newborn != this.isNewborn()) {
+                this.entityData.set(NEWBORN, newborn);
+            }
+            updateSpeedForStage();
+            updateHealthForStage();
+            int hungerTicks = this.pregnant ? HUNGER_DECAY_TICKS / PREGNANT_HUNGER_FACTOR : HUNGER_DECAY_TICKS;
+            if (this.tickCount % hungerTicks == 0 && this.hunger > 0) {
+                this.hunger--;
+            }
+            this.tickPregnancy();
+            if (this.tickCount % NEST_CHECK_INTERVAL == 0) {
+                this.validateNest();
+                this.updateRestriction();
+                this.shareFoodWithMate();
+                this.learnFoodFromParents();
+            }
+            if (this.tickCount % WAYPOINT_INTERVAL == 0) {
+                this.updateWaypoints();
+            }
+            if (this.tickCount % EXPLORE_CHECK_INTERVAL == 0 && !this.isNewborn()) {
+                this.explored.markVisited(this.blockPosition(), this.level().getGameTime());
+            }
+            if (this.tickCount % AUTO_BREED_INTERVAL == 0) {
+                this.tryAutoBreed();
+            }
+        }
+
+        // isInRain() is only true where rain is actually falling on this spot (open sky, rainy biome)
+        if (!this.level().isClientSide()
+                && this.tickCount % RAIN_DAMAGE_INTERVAL == 0
+                && this.isInRain()) {
+            if (this.isWearingHat()) {
+                // Only Ze Hat shields from rain: it loses durability instead of the Yukkuri taking damage
+                this.getItemBySlot(EquipmentSlot.HEAD).hurtAndBreak(1, this, EquipmentSlot.HEAD);
+            } else {
+                this.hurt(this.damageSources().drown(), RAIN_DAMAGE);
+            }
+        }
+
+        // Standing or swimming in water hurts, and a hat doesn't help
+        if (!this.level().isClientSide()
+                && this.tickCount % WATER_DAMAGE_INTERVAL == 0
+                && this.isInWater()) {
+            this.hurt(this.damageSources().drown(), WATER_DAMAGE);
+        }
+    }
+
+    private void updateSpeedForStage() {
+        double speed = this.isNewborn() ? PAKOKURI_SPEED
+                : this.isBaby() ? PKOKURI_SPEED
+                : YUKKURI_SPEED;
+        AttributeInstance movement = this.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (movement != null && movement.getBaseValue() != speed) {
+            movement.setBaseValue(speed);
+        }
+    }
+
+    private void updateHealthForStage() {
+        double maxHealth = this.isNewborn() ? PAKOKURI_HEALTH
+                : this.isBaby() ? PKOKURI_HEALTH
+                : YUKKURI_HEALTH;
+        AttributeInstance health = this.getAttribute(Attributes.MAX_HEALTH);
+        if (health != null && health.getBaseValue() != maxHealth) {
+            // Keep the same fraction of health, so growing up doesn't look like an injury
+            float fraction = this.getHealth() / this.getMaxHealth();
+            health.setBaseValue(maxHealth);
+            this.setHealth(fraction * this.getMaxHealth());
+        }
+    }
+
+    public int getHunger() {
+        return this.hunger;
+    }
+
+    public boolean isHungry() {
+        return this.hunger < MAX_HUNGER;
+    }
+
+    // How many hunger points an item restores: food uses its nutrition, tagged plants give 1, anything else 0
+    public static int hungerValue(ItemStack stack) {
+        FoodProperties food = stack.get(DataComponents.FOOD);
+        if (food != null) {
+            return Math.max(1, food.nutrition());
+        }
+        return stack.is(EDIBLE) ? 1 : 0;
+    }
+
+    public boolean canEat(ItemStack stack) {
+        return this.isHungry() && hungerValue(stack) > 0;
+    }
+
+    // Hunger points from a block: crops give 2, other edible plants 1, anything else 0
+    public static int blockHungerValue(BlockState state) {
+        if (state.is(BlockTags.CROPS)) {
+            return 2;
+        }
+        return state.is(EDIBLE_BLOCKS) ? 1 : 0;
+    }
+
+    public boolean canEatBlock(BlockState state) {
+        return this.isHungry() && blockHungerValue(state) > 0;
+    }
+
+    // Eating from the ground: fills hunger and nudges a baby's growth along.
+    // Deliberately no healing and no love mode, so breeding still needs hand-feeding.
+    public void eat(ItemStack stack) {
+        consume(hungerValue(stack));
+    }
+
+    // Same, for a block the Yukkuri just broke and ate
+    public void eatBlock(BlockState state) {
+        consume(blockHungerValue(state));
+    }
+
+    private void consume(int value) {
+        this.hunger = Math.min(MAX_HUNGER, this.hunger + value);
+        if (this.isBaby()) {
+            this.ageUp(value * GROWTH_SECONDS_PER_HUNGER, true);
+        }
+        this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+    }
+
+    public boolean isFull() {
+        return this.hunger >= FULL_HUNGER;
+    }
+
+    @Nullable
+    public BlockPos getNestPos() {
+        return this.nestPos;
+    }
+
+    public void setNestPos(@Nullable BlockPos pos) {
+        this.nestPos = pos;
+        if (pos != null) {
+            this.homeNestPos = null; // it has a nest of its own now: the birth nest no longer matters
+        }
+    }
+
+    public boolean hasNest() {
+        return this.nestPos != null;
+    }
+
+    // ---- Abandoning a home it can't reach ----
+
+    // Called each time it tries to get home: routeFound says whether it found any way there. If it keeps
+    // failing for a full minute (it's walled in, the way is flooded or blocked), it gives the home up.
+    public void noteHomeRoute(boolean routeFound) {
+        if (routeFound) {
+            this.homeBlockedSince = -1;
+            return;
+        }
+        long now = this.level().getGameTime();
+        if (this.homeBlockedSince < 0 || now - this.homeBlockedLast > HOME_FAIL_GAP_TICKS) {
+            this.homeBlockedSince = now; // a new run of failures
+        }
+        this.homeBlockedLast = now;
+        if (now - this.homeBlockedSince >= ABANDON_AFTER_TICKS) {
+            this.abandonHome();
+        }
+    }
+
+    // Gives up the nest (an adult) or birth nest (a baby) for good: it becomes free to settle or dig
+    // somewhere else, and won't take the same nest back for a while.
+    public void abandonHome() {
+        this.homeBlockedSince = -1;
+        long forgetAt = this.level().getGameTime() + ABANDONED_MEMORY_TICKS;
+        if (this.isBaby()) {
+            if (this.homeNestPos != null) {
+                this.abandonedNests.put(this.homeNestPos.immutable(), forgetAt);
+                this.homeNestPos = null;
+            }
+        } else if (this.nestPos != null) {
+            this.abandonedNests.put(this.nestPos.immutable(), forgetAt);
+            this.nestPos = null;
+        }
+        this.getNavigation().stop();
+        this.playSound(SoundEvents.VILLAGER_NO, 0.6f, 1.4f);
+    }
+
+    // Is this a nest it gave up on recently?
+    public boolean isAbandoned(BlockPos pos) {
+        if (this.abandonedNests.isEmpty()) {
+            return false;
+        }
+        long now = this.level().getGameTime();
+        this.abandonedNests.values().removeIf(forgetAt -> forgetAt <= now);
+        for (BlockPos gone : this.abandonedNests.keySet()) {
+            if (gone.distSqr(pos) <= 4.0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+
+    // A nest is our nest block or any carpet (CarpetBlock covers every vanilla carpet), or a block in the tag
+    public static boolean isNestBlock(BlockState state) {
+        return state.getBlock() instanceof CarpetBlock || state.is(NEST_BLOCKS);
+    }
+
+    // True when something solid is above this spot, so rain can't reach it
+    public static boolean isRoofed(Level level, BlockPos pos) {
+        return level.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.getX(), pos.getZ()) > pos.getY() + 1;
+    }
+
+    // Every living Yukkuri that has this block as its assigned nest
+    public static List<YukkuriEntity> getNestOccupants(Level level, BlockPos nest) {
+        return level.getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
+                y -> y.isAlive() && nest.equals(y.nestPos));
+    }
+
+    // True if no Yukkuri's nest is within NEST_MIN_SPACING blocks of this spot
+    public boolean isNestSpotFree(Level level, BlockPos spot) {
+        double minSqr = (double) NEST_MIN_SPACING * NEST_MIN_SPACING;
+        return level.getEntitiesOfClass(YukkuriEntity.class, new AABB(spot).inflate(NEST_MIN_SPACING),
+                y -> y != this && y.isAlive() && y.nestPos != null && y.nestPos.distSqr(spot) < minSqr).isEmpty();
+    }
+
+    // Does this Yukkuri share its nest with one of a different type?
+    public boolean hasNestPartner() {
+        if (this.nestPos == null) {
+            return false;
+        }
+        for (YukkuriEntity other : getNestOccupants(this.level(), this.nestPos)) {
+            if (other != this && other.getYukkuriType() != this.getYukkuriType()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Gives an adult without a nest one, if it can find one without building:
+    //  1. join a nest where a Yukkuri of a different type lives alone (this forms a pair), or
+    //  2. adopt a roofed nest block or carpet nearby that nobody has claimed and isn't next to another nest.
+    public boolean trySettle() {
+        return this.trySettle(true);
+    }
+
+    // With weighDigging, a free nest is passed over if a burrow it could dig nearby would rate higher
+    // (BuildNestGoal then digs it). BuildNestGoal calls this with false when it turns out it can't dig.
+    public boolean trySettle(boolean weighDigging) {
+        if (this.nestPos != null) {
+            return true;
+        }
+        if (this.isBaby()) {
+            return false;
+        }
+        Level level = this.level();
+
+        YukkuriEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (YukkuriEntity other : level.getEntitiesOfClass(YukkuriEntity.class,
+                this.getBoundingBox().inflate(JOIN_SEARCH_RADIUS),
+                y -> y != this && !y.isBaby() && y.nestPos != null
+                        && y.getYukkuriType() != this.getYukkuriType()
+                        && this.isFarEnoughFromNatal(y.nestPos)
+                        && !this.isAbandoned(y.nestPos))) {
+            double distance = this.distanceToSqr(other);
+            if (distance < bestDistance && getNestOccupants(level, other.nestPos).size() == 1) {
+                bestDistance = distance;
+                best = other;
+            }
+        }
+        if (best != null) {
+            this.setNestPos(best.nestPos);
+            return true;
+        }
+
+        BlockPos origin = this.blockPosition();
+        BlockPos bestNest = null;
+        bestDistance = Double.MAX_VALUE;
+        int bestScore = -1;
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-NEST_SEARCH_RADIUS, -NEST_SEARCH_HEIGHT, -NEST_SEARCH_RADIUS),
+                origin.offset(NEST_SEARCH_RADIUS, NEST_SEARCH_HEIGHT, NEST_SEARCH_RADIUS))) {
+            // cheap checks first, the entity search in isNestSpotFree last
+            if (!level.isLoaded(pos) || !isNestBlock(level.getBlockState(pos)) || !isRoofed(level, pos)
+                    || !this.isFarEnoughFromNatal(pos) || this.isAbandoned(pos)) {
+                continue;
+            }
+            // Prefer the best-built nest (walls, planks, a tunnel shape); distance only breaks ties
+            int score = NestQuality.bestScore(level, pos);
+            double distance = pos.distSqr(origin);
+            boolean better = score > bestScore || (score == bestScore && distance < bestDistance);
+            if (better && this.isNestSpotFree(level, pos)) {
+                bestScore = score;
+                bestDistance = distance;
+                bestNest = pos.immutable(); // betweenClosed reuses one mutable position, so copy it
+            }
+        }
+        if (bestNest != null) {
+            if (weighDigging && this.canDigNow() && this.bestBurrowScore() > bestScore) {
+                return false; // a burrow it could dig is better than this nest: let it dig
+            }
+            this.setNestPos(bestNest);
+            return true;
+        }
+        return false;
+    }
+
+    // Is it able to dig a burrow right now (allowed to grief, and not too hungry)?
+    private boolean canDigNow() {
+        return this.hunger >= BUILD_MIN_HUNGER
+                && this.level().getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
+    }
+
+    // The best score a dirt burrow dug somewhere nearby would get, or -1 if there's nowhere to dig one.
+    // Same sites BuildNestGoal considers. A finished burrow also gets the opening bonus, so the score is
+    // comparable with NestQuality.bestScore of an existing nest.
+    private int bestBurrowScore() {
+        Level level = this.level();
+        BlockPos origin = this.blockPosition();
+        int best = -1;
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-BURROW_SEARCH_RANGE, -BURROW_SEARCH_HEIGHT, -BURROW_SEARCH_RANGE),
+                origin.offset(BURROW_SEARCH_RANGE, BURROW_SEARCH_HEIGHT, BURROW_SEARCH_RANGE))) {
+            if (!level.isLoaded(pos) || !level.getBlockState(pos).isAir() || isRoofed(level, pos)
+                    || !NestQuality.isSturdy(level, pos.below(), Direction.UP)
+                    || !this.isFarEnoughFromNatal(pos)) {
+                continue;
+            }
+            for (Direction dir : Direction.Plane.HORIZONTAL) {
+                BlockPos first = pos.relative(dir);
+                BlockPos second = first.relative(dir);
+                if (!NestQuality.canDigBurrow(level, first, second)) {
+                    continue;
+                }
+                int score = NestQuality.score(level, second, dir.getOpposite(), true) + NestQuality.OPENING_BONUS;
+                if (score > best && this.isNestSpotFree(level, second)) {
+                    best = score;
+                }
+            }
+        }
+        return best;
+    }
+
+    // Runs every couple of seconds: drop the nest if it's gone or uncovered, step aside if two of the
+    // same type ended up in one nest, and look for a nest if there isn't one yet
+    private void validateNest() {
+        Level level = this.level();
+        if (this.nestPos == null) {
+            if (!this.isBaby()) {
+                this.trySettle();
+            }
+            return;
+        }
+        if (!this.isBaby() && this.homeNestPos != null) {
+            this.homeNestPos = null; // an adult with a nest of its own no longer has a birth nest to avoid
+        }
+        if (!level.isLoaded(this.nestPos)) {
+            return;
+        }
+        if (!isNestBlock(level.getBlockState(this.nestPos)) || !isRoofed(level, this.nestPos)) {
+            this.nestPos = null;
+            return;
+        }
+        for (YukkuriEntity other : getNestOccupants(level, this.nestPos)) {
+            if (other != this && other.getYukkuriType() == this.getYukkuriType()
+                    && other.getUUID().compareTo(this.getUUID()) < 0) {
+                this.nestPos = null; // the one with the lower id keeps the nest
+                return;
+            }
+        }
+    }
+
+    @Nullable
+    public BlockPos getHomeNestPos() {
+        return this.homeNestPos;
+    }
+
+    // ---- Food collecting and the nest stash ----
+
+    public static boolean isStash(ItemEntity item) {
+        return item.getTags().contains(STASH_TAG);
+    }
+
+    public boolean isCarryingFood() {
+        return !this.getMainHandItem().isEmpty();
+    }
+
+    // Adults may eat the stash only when nearly starving, or while pregnant or just after giving birth.
+    // Babies always may.
+    public boolean canEatStash() {
+        return this.isBaby() || this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
+    }
+
+    // May this Yukkuri eat this particular item from the stash? Babies eat anything. An adult who is starving
+    // eats anything. A pregnant or new-mother adult eats the stash too, but leaves the sweets for the little ones.
+    public boolean canEatStashItem(ItemStack stack) {
+        if (this.isBaby() || this.hunger <= STARVING_HUNGER) {
+            return true;
+        }
+        return this.canEatStash() && !stack.is(SWEETS);
+    }
+
+    // Is there anything in the stash at this nest that this Yukkuri is allowed (and hungry enough) to eat?
+    private boolean hasEatableStash(BlockPos nest) {
+        for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class,
+                new AABB(nest).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
+            if (item.isAlive() && this.canEat(item.getItem()) && this.canEatStashItem(item.getItem())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Home from a hunt: an adult eats what it brought back first, before it adds to the stash. It leaves the
+    // sweets for the stash unless it's starving, and stops once it's full enough.
+    private void eatFromHaul() {
+        if (this.isBaby()) {
+            return;
+        }
+        ItemStack carried = this.getMainHandItem();
+        boolean ate = false;
+        while (!carried.isEmpty() && this.hunger < HAUL_EAT_HUNGER && hungerValue(carried) > 0
+                && (!carried.is(SWEETS) || this.hunger <= STARVING_HUNGER)) {
+            this.eat(carried);
+            carried.shrink(1);
+            ate = true;
+        }
+        if (ate) {
+            this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+        }
+        if (carried.isEmpty()) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        }
+    }
+
+    // Well-fed adults with a nest collect food for it, until the stash is full
+    public boolean wantsToStockUp() {
+        return !this.isBaby()
+                && this.nestPos != null
+                && this.hunger >= STOCK_UP_HUNGER
+                && countStash(this.level(), this.nestPos) < STASH_CAPACITY;
+    }
+
+    public static int countStash(Level level, BlockPos nest) {
+        int total = 0;
+        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class,
+                new AABB(nest).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
+            total += item.getItem().getCount();
+        }
+        return total;
+    }
+
+    // Puts the carried food on the ground at the nest as stash items: tagged so adults leave it alone
+    // and set never to despawn. Players can still pick it up.
+    public void storeCarriedFood() {
+        this.eatFromHaul();
+        ItemStack carried = this.getMainHandItem();
+        if (carried.isEmpty() || this.nestPos == null) {
+            return;
+        }
+        ItemEntity stash = new ItemEntity(this.level(),
+                this.nestPos.getX() + 0.5, this.nestPos.getY() + 0.3, this.nestPos.getZ() + 0.5, carried.copy());
+        stash.setDeltaMovement(Vec3.ZERO);
+        stash.addTag(STASH_TAG);
+        stash.setUnlimitedLifetime();
+        stash.setPickUpDelay(10);
+        this.level().addFreshEntity(stash);
+        this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        this.playSound(SoundEvents.ITEM_PICKUP, 0.5f, 0.8f);
+    }
+
+    // No nest to take it to: just drop it
+    public void dropCarriedFood() {
+        ItemStack carried = this.getMainHandItem();
+        if (!carried.isEmpty()) {
+            this.spawnAtLocation(carried.copy());
+            this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        }
+    }
+
+    // Blocks worth harvesting: ripe crops, flowers and sugar cane drop food; grass is turned into grass dango
+    public static boolean isForageable(BlockState state) {
+        if (state.is(BlockTags.CROPS)) {
+            return state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state);
+        }
+        return isGrass(state) || state.is(BlockTags.SMALL_FLOWERS) || state.is(BlockTags.TALL_FLOWERS)
+                || state.is(Blocks.SUGAR_CANE);
+    }
+
+    public static boolean isGrass(BlockState state) {
+        return state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
+                || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN);
+    }
+
+    // How many grass dango a grass block makes: the tall kinds give two
+    public static int grassDangoCount(BlockState state) {
+        return (state.is(Blocks.TALL_GRASS) || state.is(Blocks.LARGE_FERN)) ? 2 : 1;
+    }
+
+    // ---- Reproduction ----
+
+    // Only viviparous so far. When stem reproduction is modeled, roll between the two here.
+    private ReproductionMethod chooseReproductionMethod() {
+        return ReproductionMethod.VIVIPAROUS;
+    }
+
+    // Weighted roll for the number of babies (1 to 5)
+    private static int rollLitterSize(RandomSource random) {
+        int total = 0;
+        for (int weight : LITTER_WEIGHTS) {
+            total += weight;
+        }
+        int roll = random.nextInt(total);
+        for (int i = 0; i < LITTER_WEIGHTS.length; i++) {
+            roll -= LITTER_WEIGHTS[i];
+            if (roll < 0) {
+                return i + 1;
+            }
+        }
+        return 3;
+    }
+
+    // Called by BreedGoal once a pair has mated. Vanilla would spawn the baby right now. Here one parent becomes
+    // pregnant instead; it waits at the nest, needs extra food, and the litter is born there later.
+    @Override
+    public void spawnChildFromBreeding(ServerLevel level, Animal mate) {
+        // What vanilla does apart from the spawning: breeding cooldown, end love mode, hearts
+        this.setAge(6000);
+        mate.setAge(6000);
+        this.resetLove();
+        mate.resetLove();
+        level.broadcastEntityEvent(this, (byte) 18);
+
+        switch (this.chooseReproductionMethod()) {
+            case VIVIPAROUS -> conceive(mate);
+            case STEM -> conceive(mate); // not modeled yet, so it falls back to a live birth
+        }
+    }
+
+    // One of the pair, picked at random, carries the litter. The litter size is decided now.
+    private void conceive(Animal mate) {
+        if (!(mate instanceof YukkuriEntity other)) {
+            return;
+        }
+        YukkuriEntity mother = this.random.nextBoolean() ? this : other;
+        YukkuriEntity father = mother == this ? other : this;
+
+        mother.pregnant = true;
+        mother.gestationTicks = GESTATION_TICKS;
+        mother.litterSize = rollLitterSize(this.random);
+        mother.pregnancyPartnerType = father.getYukkuriType();
+        mother.pregnancyPartnerEyes = father.getEyeSet();
+
+        mother.hunger = Math.max(0, mother.hunger - BREEDING_COST_BASE);
+        father.hunger = Math.max(0, father.hunger - BREEDING_COST_BASE);
+    }
+
+    public boolean isPregnant() {
+        return this.pregnant;
+    }
+
+    // Does anyone sharing this Yukkuri's nest expect babies? Then the parents stock the stash up higher.
+    private boolean nestHasPregnantResident() {
+        if (this.nestPos == null) {
+            return false;
+        }
+        for (YukkuriEntity other : getNestOccupants(this.level(), this.nestPos)) {
+            if (other.pregnant) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Runs every tick on the server. The pregnancy only advances while the mother is fed well enough;
+    // when it's over she gives birth at the nest (or anywhere, if she has no nest or is long overdue).
+    private void tickPregnancy() {
+        if (this.postpartumTicks > 0) {
+            this.postpartumTicks--;
+        }
+        if (!this.pregnant) {
+            return;
+        }
+        if (this.gestationTicks > 0) {
+            if (this.hunger >= PREGNANCY_MIN_HUNGER) {
+                this.gestationTicks--;
+            }
+            return;
+        }
+        this.gestationTicks--; // from here on it counts how overdue she is
+
+        boolean atNest = this.nestPos != null
+                && this.distanceToSqr(Vec3.atBottomCenterOf(this.nestPos)) <= 4.0;
+        if (atNest || this.nestPos == null || this.gestationTicks <= -OVERDUE_BIRTH_TICKS) {
+            this.giveBirth();
+        }
+    }
+
+    // The litter appears at the nest and the mother pays the hunger cost for it
+    private void giveBirth() {
+        if (!(this.level() instanceof ServerLevel level)) {
+            return;
+        }
+        BlockPos at = this.nestPos != null ? this.nestPos : this.blockPosition();
+        YukkuriType otherType = this.pregnancyPartnerType != null ? this.pregnancyPartnerType : this.getYukkuriType();
+        EyeSet otherEyes = this.pregnancyPartnerEyes != null ? this.pregnancyPartnerEyes : this.getEyeSet();
+        int litter = Math.max(1, this.litterSize);
+
+        for (int i = 0; i < litter; i++) {
+            YukkuriEntity baby = this.createBaby(level, this.getYukkuriType(), otherType,
+                    this.getEyeSet(), otherEyes, this.nestPos);
+            if (baby != null) {
+                baby.moveTo(at.getX() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, at.getY(),
+                        at.getZ() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, 0.0f, 0.0f);
+                level.addFreshEntityWithPassengers(baby);
+            }
+        }
+
+        this.hunger = Math.max(0, this.hunger - litter * BREEDING_COST_PER_BABY);
+        this.pregnant = false;
+        this.litterSize = 0;
+        this.pregnancyPartnerType = null;
+        this.pregnancyPartnerEyes = null;
+        this.gestationTicks = 0;
+        this.postpartumTicks = POSTPARTUM_TICKS;
+        level.broadcastEntityEvent(this, (byte) 18);
+        this.playSound(SoundEvents.SLIME_SQUISH, 1.0f, 1.0f);
+    }
+
+    // A baby with one parent's type or the other's, born at (and remembering) the given nest
+    @Nullable
+    private YukkuriEntity createBaby(ServerLevel level, YukkuriType typeA, YukkuriType typeB,
+                                     EyeSet eyesA, EyeSet eyesB, @Nullable BlockPos home) {
+        YukkuriEntity baby = ModEntities.YUKKURI.create(level);
+        if (baby == null) {
+            return null;
+        }
+        baby.setBaby(true);
+        baby.setYukkuriType(this.random.nextBoolean() ? typeA : typeB);
+        // One parent's eyes, with a small chance of a random look (a mutation)
+        baby.setEyeSet(this.random.nextFloat() < EYE_MUTATION_CHANCE
+                ? EyeSet.random(this.random)
+                : (this.random.nextBoolean() ? eyesA : eyesB));
+        baby.homeNestPos = home;
+        baby.putOnAccessory();
+        return baby;
+    }
+
+    // ---- Carrying food ----
+
+    // Most items in hand at once: Marisa carries more while she's wearing her hat
+    public int getCarryLimit() {
+        return this.isWearingHat() ? CARRY_LIMIT + HAT_CARRY_BONUS : CARRY_LIMIT;
+    }
+
+    // Puts items in hand, or adds them to what's already carried if it's the same thing. False if there's no room.
+    public boolean tryCarry(ItemStack stack) {
+        ItemStack held = this.getMainHandItem();
+        int limit = this.getCarryLimit();
+        if (held.isEmpty()) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, stack.copyWithCount(Math.min(stack.getCount(), limit)));
+        } else if (ItemStack.isSameItemSameComponents(held, stack) && held.getCount() < limit) {
+            int total = Math.min(held.getCount() + stack.getCount(), limit);
+            this.setItemSlot(EquipmentSlot.MAINHAND, held.copyWithCount(total));
+        } else {
+            return false;
+        }
+        this.lastCarryTick = this.tickCount;
+        return true;
+    }
+
+    // Carrying grass dango with room for more
+    public boolean canCarryMoreDango() {
+        ItemStack held = this.getMainHandItem();
+        return held.is(ModItems.GRASS_DANGO) && held.getCount() < this.getCarryLimit();
+    }
+
+    // Time to take it to the nest? Anything but grass dango goes straight away. Dango are batched up, because
+    // each grass block only makes one or two: it goes once it has a handful, or after it stops finding more.
+    public boolean isReadyToStore() {
+        ItemStack held = this.getMainHandItem();
+        if (!held.is(ModItems.GRASS_DANGO)) {
+            return true;
+        }
+        return held.getCount() >= Math.min(DANGO_BATCH, this.getCarryLimit())
+                || this.tickCount - this.lastCarryTick >= DANGO_STORE_DELAY;
+    }
+
+    // 1. Static method taking (Level, BlockPos): used by the shelter goal to judge a spot
+    public static boolean isRainingAt(Level level, BlockPos pos) {
+        if (!level.isRaining()) {
+            return false;
+        }
+        if (level.isRainingAt(pos.above())) {
+            return true;
+        }
+        return level.getBlockState(pos).getBlock() instanceof DoublePlantBlock
+                && level.isRainingAt(pos.above(2));
+    }
+
+    // 2. Instance method: is this Yukkuri being rained on right now? Used by the shelter goal and rain damage
+    public boolean isInRain() {
+        return isRainingAt(this.level(), this.blockPosition());
+    }
+
+    // ---- Growing up and leaving home ----
+
+    public boolean isAdolescent() {
+        return this.isBaby() && !this.isNewborn(); // the middle stage: Pkokuri
+    }
+
+    // Only newborns are kept near the nest they were born at
+    public boolean isLeashed() {
+        return this.isNewborn() && this.homeNestPos != null;
+    }
+
+    // The nest this Yukkuri was born at, until it settles at one of its own
+    @Nullable
+    public BlockPos getNatalNestPos() {
+        return this.homeNestPos;
+    }
+
+    public double getDispersalDistance() {
+        return DISPERSAL_DISTANCE;
+    }
+
+    // An adult with no nest that was born at one: it has to leave and find its own territory
+    public boolean isDispersing() {
+        return !this.isBaby() && this.nestPos == null && this.homeNestPos != null;
+    }
+
+    // May this Yukkuri settle here? A young adult may not settle near the nest it was born at.
+    public boolean isFarEnoughFromNatal(BlockPos pos) {
+        if (this.isBaby() || this.nestPos != null || this.homeNestPos == null) {
+            return true; // only a young adult looking for its first nest is restricted
+        }
+        return this.homeNestPos.distSqr(pos) >= DISPERSAL_DISTANCE * DISPERSAL_DISTANCE;
+    }
+
+    // During the adolescent stage a Yukkuri picks up its parents' knowledge of food sites whenever it's near
+    // them, so it already knows where to go when it grows up and leaves
+    private void learnFoodFromParents() {
+        if (!this.isAdolescent() || this.homeNestPos == null) {
+            return;
+        }
+        for (YukkuriEntity parent : getNestOccupants(this.level(), this.homeNestPos)) {
+            if (!parent.isBaby() && this.distanceToSqr(parent) <= 100.0) {
+                this.mergeFoodMemory(parent.foodSites);
+                this.mergeMapMemory(parent);
+            }
+        }
+    }
+
+    public List<FoodSite> getFoodSites() {
+        return this.foodSites;
+    }
+
+    // ---- Remembering where food was found ----
+
+    public int getLastFoodEventTick() {
+        return this.lastFoodEventTick;
+    }
+
+    @Nullable
+    private FoodSite findSiteNear(BlockPos pos) {
+        for (FoodSite site : this.foodSites) {
+            if (site.pos.distSqr(pos) <= SITE_MERGE_RADIUS_SQR) {
+                return site;
+            }
+        }
+        return null;
+    }
+
+    // Called whenever this Yukkuri finds or eats food: adds the place to its memory, or strengthens it
+    public void rememberFood(BlockPos pos) {
+        this.lastFoodEventTick = this.tickCount;
+        FoodSite site = this.findSiteNear(pos);
+        if (site == null) {
+            site = new FoodSite(pos.immutable());
+            site.wins = 1;
+            this.foodSites.add(site);
+            this.trimFoodSites();
+        } else {
+            site.wins = Math.min(site.wins + 1, 20);
+            site.fails = 0;
+        }
+    }
+
+    // Forget the least useful places once there are too many
+    private void trimFoodSites() {
+        while (this.foodSites.size() > MAX_FOOD_SITES) {
+            FoodSite worst = this.foodSites.get(0);
+            for (FoodSite site : this.foodSites) {
+                if (site.quality() < worst.quality()) {
+                    worst = site;
+                }
+            }
+            this.foodSites.remove(worst);
+        }
+    }
+
+    // Takes in another Yukkuri's memories (copies, so the two don't share objects)
+    private void mergeFoodMemory(List<FoodSite> others) {
+        for (FoodSite other : others) {
+            FoodSite mine = this.findSiteNear(other.pos);
+            if (mine == null) {
+                this.foodSites.add(other.copy());
+            } else {
+                mine.wins = Math.max(mine.wins, other.wins);
+                if (other.lastVisit > mine.lastVisit) {
+                    // They were there more recently, so what they found there is more up to date
+                    mine.fails = other.fails;
+                    mine.depletedUntil = other.depletedUntil;
+                    mine.lastVisit = other.lastVisit;
+                }
+            }
+        }
+        this.trimFoodSites();
+    }
+
+    // When a pair are together at their nest, they tell each other everywhere they've found food
+    private void shareFoodWithMate() {
+        if (this.isBaby() || this.nestPos == null
+                || this.distanceToSqr(Vec3.atCenterOf(this.nestPos)) > 64.0) {
+            return; // only at home, within 8 blocks of the nest
+        }
+        for (YukkuriEntity mate : getNestOccupants(this.level(), this.nestPos)) {
+            if (mate != this && !mate.isBaby() && this.distanceToSqr(mate) <= 100.0) {
+                mate.mergeFoodMemory(this.foodSites);
+                this.mergeFoodMemory(mate.foodSites);
+                mate.mergeMapMemory(this);
+                this.mergeMapMemory(mate);
+            }
+        }
+    }
+
+    // Does this Yukkuri want to go and get food? Hungry enough, or full and fetching food for the nest stash.
+    // Needs a nest to come back to.
+    public boolean needsFood() {
+        if (this.isBaby() || this.nestPos == null || this.shouldStayHome()) {
+            return false;
+        }
+        if (this.hunger <= TRIP_HUNGER) {
+            return true;
+        }
+        int stashTarget = this.nestHasPregnantResident() ? STASH_CAPACITY : TRIP_STASH_THRESHOLD;
+        return this.hunger >= STOCK_UP_HUNGER
+                && countStash(this.level(), this.nestPos) < stashTarget;
+    }
+
+    // Wants food and remembers somewhere it might be: set off for it (see RevisitFoodGoal)
+    public boolean wantsFoodTrip() {
+        return !this.foodSites.isEmpty() && this.needsFood();
+    }
+
+    // Wants food and has nowhere good to try: go and look in new places (see ExploreForFoodGoal)
+    public boolean wantsToExplore() {
+        return this.needsFood() && this.pickFoodSite() == null;
+    }
+
+    // The best place to go: reliable and close beats far or disappointing. Skips places it's already
+    // near (the normal food goals cover those) and ones that came up empty and are still being left alone.
+    @Nullable
+    public FoodSite pickFoodSite() {
+        long now = this.level().getGameTime();
+        BlockPos here = this.blockPosition();
+        FoodSite best = null;
+        double bestScore = -Double.MAX_VALUE;
+        for (FoodSite site : this.foodSites) {
+            double distance = Math.sqrt(site.pos.distSqr(here));
+            if (distance <= TRIP_MIN_DISTANCE) {
+                continue;
+            }
+            if (now < site.depletedUntil) {
+                continue; // it came up empty recently: leave it alone for a while
+            }
+            double score = site.quality() - distance / 32.0;
+            if (score > bestScore) {
+                bestScore = score;
+                best = site;
+            }
+        }
+        return best;
+    }
+
+    // After a trip: a site that gave food is trusted again. One that came up empty is left alone for longer each
+    // time (3 minutes, then 6, ...) and forgotten after MAX_SITE_FAILS empty visits in a row.
+    public void noteTripResult(FoodSite site, boolean foundFood) {
+        long now = this.level().getGameTime();
+        site.lastVisit = now;
+        if (foundFood) {
+            site.fails = 0;
+            site.depletedUntil = 0;
+            return;
+        }
+        site.fails++;
+        if (site.fails >= MAX_SITE_FAILS) {
+            this.foodSites.remove(site);
+            return;
+        }
+        site.depletedUntil = now + (SITE_BACKOFF_TICKS << (site.fails - 1));
+    }
+
+    // ---- Walking safely, and remembering the way home ----
+
+    // Walks toward a spot only if a real walking route to it exists. Without this check, a path to a spot
+    // behind a wall just leads to the nearest point, and the Yukkuri pushes against the wall.
+    public boolean walkTo(double x, double y, double z, double speed, int accuracy) {
+        Path path = this.getNavigation().createPath(BlockPos.containing(x, y, z), accuracy);
+        if (path != null && path.canReach()) {
+            return this.getNavigation().moveTo(path, speed);
+        }
+        return false;
+    }
+
+    // Is there a real walking route to this spot (ending within `accuracy` blocks of it)?
+    public boolean canWalkTo(BlockPos pos, int accuracy) {
+        Path path = this.getNavigation().createPath(pos, accuracy);
+        return path != null && path.canReach();
+    }
+
+    // The nearest of these things that the Yukkuri can actually walk to (it only tests the closest few)
+    public <T extends Entity> T nearestReachable(List<T> candidates, int accuracy) {
+        candidates.sort(Comparator.comparingDouble(this::distanceToSqr));
+        int tested = 0;
+        for (T candidate : candidates) {
+            if (tested++ >= 5) {
+                break;
+            }
+            if (this.canWalkTo(candidate.blockPosition(), accuracy)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    // ---- Telling places apart (this is what lets them cope with mazes) ----
+
+    // Steps in the walking route to a spot, or -1 if there's no route
+    private int walkDistance(BlockPos pos, int accuracy) {
+        Path path = this.getNavigation().createPath(pos, accuracy);
+        return (path != null && path.canReach()) ? path.getNodeCount() : -1;
+    }
+
+    // Is there nothing solid between two spots?
+    private boolean hasClearLine(BlockPos a, BlockPos b) {
+        Level level = this.level();
+        if (!level.hasChunkAt(a) || !level.hasChunkAt(b)) {
+            return false; // never reach into chunks that aren't loaded
+        }
+        Vec3 from = Vec3.atBottomCenterOf(a).add(0.0, 0.3, 0.0);
+        Vec3 to = Vec3.atBottomCenterOf(b).add(0.0, 0.3, 0.0);
+        return level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE, this)).getType() == HitResult.Type.MISS;
+    }
+
+    // Used when merging two Yukkuri's maps (no walking involved): the same place if they're at about the same
+    // height and there's no wall between them
+    private boolean isSameSpot(BlockPos a, BlockPos b) {
+        return Math.abs(a.getY() - b.getY()) <= 2 && this.hasClearLine(a, b);
+    }
+
+    // Is this spot really where the Yukkuri is? Close together isn't enough: the next corridor of a maze is a
+    // few blocks away through a wall, but a long way round, so it's a different place.
+    private boolean isTrulyNear(BlockPos pos) {
+        int steps = this.walkDistance(pos, 1);
+        if (steps < 0) {
+            return false;
+        }
+        double straight = Math.sqrt(this.blockPosition().distSqr(pos));
+        return steps <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK;
+    }
+
+    private static double routeLength(List<BlockPos> path) {
+        double total = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            total += Math.sqrt(path.get(i - 1).distSqr(path.get(i)));
+        }
+        return total;
+    }
+
+    // Takes in another Yukkuri's waypoints and explored areas
+    private void mergeMapMemory(YukkuriEntity other) {
+        this.waypoints.mergeFrom(other.waypoints, this.level().getGameTime(), this::isSameSpot,
+                this.getHomePos(), this.blockPosition());
+        this.explored.mergeFrom(other.explored);
+    }
+
+    // Remembers the ground it walks: a waypoint every few blocks, linked to the one before. A waypoint that
+    // lands near an old one reuses it, but only if it's really the same place (see isTrulyNear), so paths that
+    // cross or pass close join up and make shortcuts, and corridors either side of a wall stay separate.
+    private void updateWaypoints() {
+        if (this.isNewborn()) {
+            return;
+        }
+        long now = this.level().getGameTime();
+        BlockPos here = this.blockPosition();
+
+        WaypointMap.Node near = null;
+        for (WaypointMap.Node candidate : this.waypoints.nearby(here, WAYPOINT_MERGE_SQR, 4, this.tickCount)) {
+            if (candidate == this.lastWaypoint) {
+                near = candidate;
+                break;
+            }
+            Integer rejectedUntil = this.rejectedWaypoints.get(candidate);
+            if (rejectedUntil != null && rejectedUntil > this.tickCount) {
+                continue;
+            }
+            if (this.isTrulyNear(candidate.pos)) {
+                near = candidate;
+                break;
+            }
+            if (this.rejectedWaypoints.size() > 32) {
+                this.rejectedWaypoints.clear();
+            }
+            this.rejectedWaypoints.put(candidate, this.tickCount + REJECT_CACHE_TICKS);
+        }
+
+        if (near != null) {
+            near.lastUsed = now;
+            if (this.lastWaypoint != null && this.lastWaypoint != near
+                    && this.lastWaypoint.pos.distSqr(near.pos) <= WAYPOINT_LINK_MAX_SQR) {
+                this.waypoints.link(this.lastWaypoint, near);
+            }
+            this.lastWaypoint = near;
+        } else if (this.lastWaypoint == null
+                || this.lastWaypoint.pos.distSqr(here) >= WAYPOINT_SPACING_SQR) {
+            WaypointMap.Node created = this.waypoints.add(here, now);
+            if (this.lastWaypoint != null && this.lastWaypoint.pos.distSqr(here) <= WAYPOINT_LINK_MAX_SQR) {
+                this.waypoints.link(this.lastWaypoint, created);
+            }
+            this.lastWaypoint = created;
+            this.waypoints.prune(this.getHomePos(), here);
+        }
+    }
+
+    // Plans a route to somewhere it has been. It picks the waypoint to head for (near the destination, with a clear
+    // line to it, not one on the far side of a wall) and the one to start from by the shortest total trip: the
+    // real walk to it plus the route along the links from it. Leaves the route empty if there isn't one.
+    private void planRoute(BlockPos target) {
+        this.route.clear();
+        this.routeTarget = target;
+        this.lastReachedWaypoint = null;
+        this.nextRoutePlanTick = this.tickCount + ROUTE_REPLAN_TICKS;
+
+        List<WaypointMap.Node> endCandidates =
+                this.waypoints.nearby(target, ROUTE_TARGET_RADIUS_SQR, 4, this.tickCount);
+        WaypointMap.Node end = null;
+        for (WaypointMap.Node candidate : endCandidates) {
+            if (this.hasClearLine(candidate.pos, target)) {
+                end = candidate;
+                break;
+            }
+        }
+        if (end == null && !endCandidates.isEmpty()) {
+            end = endCandidates.get(0);
+        }
+        if (end == null) {
+            return;
+        }
+
+        List<BlockPos> bestPath = null;
+        double bestTotal = Double.MAX_VALUE;
+        for (WaypointMap.Node start : this.waypoints.nearby(this.blockPosition(), ROUTE_START_RADIUS_SQR,
+                ROUTE_START_CANDIDATES, this.tickCount)) {
+            int walk = this.walkDistance(start.pos, 2);
+            if (walk < 0) {
+                continue; // can't get to that one from here (it may be behind a wall)
+            }
+            List<BlockPos> path = this.waypoints.route(start, end, this.tickCount);
+            if (path == null) {
+                continue;
+            }
+            double total = walk + routeLength(path);
+            if (total < bestTotal) {
+                bestTotal = total;
+                bestPath = path;
+            }
+        }
+        if (bestPath != null) {
+            this.route.addAll(bestPath);
+        }
+
+        // If the second waypoint is genuinely close by (not a long way round), skip the first
+        if (this.route.size() >= 2) {
+            int walk = this.walkDistance(this.route.get(1), 2);
+            double straight = Math.sqrt(this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(1))));
+            if (walk >= 0 && straight <= 16.0 && walk <= straight * MAZE_DETOUR_FACTOR + MAZE_DETOUR_SLACK) {
+                this.route.remove(0);
+            }
+        }
+    }
+
+    // Takes one step along the route to a place it has been. Returns false when it has no route (or has run out
+    // of waypoints), and the caller should walk straight there instead.
+    public boolean followRouteTo(BlockPos target, double speed) {
+        if (this.waypoints.isEmpty()) {
+            return false;
+        }
+        if (!target.equals(this.routeTarget) || this.route.isEmpty() || this.tickCount >= this.nextRoutePlanTick) {
+            this.planRoute(target);
+        }
+        while (!this.route.isEmpty()
+                && this.distanceToSqr(Vec3.atBottomCenterOf(this.route.get(0))) <= WAYPOINT_REACHED_SQR) {
+            BlockPos reached = this.route.remove(0); // reached it: on to the next one
+            this.lastReachedWaypoint = reached;
+            WaypointMap.Node node = this.waypoints.nearest(reached, 1.0);
+            if (node != null) {
+                node.failures = 0;
+            }
+        }
+        if (this.route.isEmpty()) {
+            return false;
+        }
+        BlockPos next = this.route.get(0);
+        if (!this.walkTo(next.getX() + 0.5, next.getY(), next.getZ() + 0.5, speed, 2)) {
+            this.handleBlockedWaypoint(next);
+        }
+        return true;
+    }
+
+    // It can't get to the next waypoint. If it was standing at the one before, the link between them is wrong
+    // (for example it joined two sides of a wall): cut that link and keep both waypoints. Otherwise mark the
+    // waypoint as one to avoid for a while, and forget it if it keeps failing.
+    private void handleBlockedWaypoint(BlockPos next) {
+        WaypointMap.Node bad = this.waypoints.nearest(next, 1.0);
+        WaypointMap.Node from = this.lastReachedWaypoint != null
+                ? this.waypoints.nearest(this.lastReachedWaypoint, 1.0) : null;
+        if (bad != null) {
+            if (from != null && from != bad && from.links.contains(bad)) {
+                this.waypoints.unlink(from, bad);
+            } else {
+                bad.failures++;
+                bad.avoidUntil = this.tickCount + NODE_AVOID_TICKS;
+                if (bad.failures >= MAX_NODE_FAILURES) {
+                    if (bad == this.lastWaypoint) {
+                        this.lastWaypoint = null;
+                    }
+                    this.waypoints.remove(bad);
+                }
+            }
+        }
+        this.route.clear();
+        this.lastReachedWaypoint = null;
+        this.nextRoutePlanTick = 0; // plan again right away
+    }
+
+    // The way home: along the waypoints it knows. False when it's already close, or has no known route.
+    public boolean followRouteHome(double speed) {
+        BlockPos home = this.getHomePos();
+        if (home == null || this.distanceToSqr(Vec3.atBottomCenterOf(home)) <= HOME_CLOSE_SQR) {
+            return false;
+        }
+        return this.followRouteTo(home, speed);
+    }
+
+    // The centre of the nearest area it hasn't been to (or hasn't been to for a long time) that borders ground
+    // it knows, looking outward from home. Null if it has covered everything within range.
+    @Nullable
+    public BlockPos pickExploreTarget() {
+        Level level = this.level();
+        BlockPos around = this.nestPos != null ? this.nestPos : this.blockPosition();
+        return this.explored.pickFrontier(this.blockPosition(), around, level.getGameTime(), EXPLORED_EXPIRY,
+                EXPLORE_RADIUS_CELLS, this.random, level::hasChunkAt); // only places in loaded chunks
+    }
+
+    // Marks an area as looked at (also used to write off places it can't get to, so it stops trying them)
+    public void markAreaExplored(BlockPos pos) {
+        this.explored.markVisited(pos, this.level().getGameTime());
+    }
+
+    // Ready pairs start courting by themselves, no player needed. Both partners go into love mode together;
+    // then GoToNestGoal and BreedGoal bring them together at the nest.
+    private void tryAutoBreed() {
+        if (this.isBaby() || this.getAge() != 0 || this.isInLove() || !this.canFallInLove()) {
+            return; // canFallInLove() also needs: full, has a nest, and shares it with a different type
+        }
+        if (this.random.nextInt(2) != 0) {
+            return;
+        }
+        for (YukkuriEntity other : getNestOccupants(this.level(), this.nestPos)) {
+            if (other != this && !other.isBaby() && other.getAge() == 0 && !other.isInLove()
+                    && other.getYukkuriType() != this.getYukkuriType() && other.isFull() && !other.pregnant) {
+                this.setInLove(null);
+                other.setInLove(null);
+                return;
+            }
+        }
+    }
+
+    // ---- Home, night and the leash ----
+
+    // Where this Yukkuri belongs: an adult's own nest, or the nest a baby was born at. Null if it has none.
+    @Nullable
+    public BlockPos getHomePos() {
+        return this.isBaby() ? this.homeNestPos : this.nestPos;
+    }
+
+    public int getLeashRadius() {
+        return BABY_LEASH_RADIUS;
+    }
+
+    // Is this position within the leash of home? Always true unless this is a newborn with a birth nest.
+    public boolean isWithinLeash(BlockPos pos) {
+        BlockPos home = this.isLeashed() ? this.homeNestPos : null;
+        if (home == null) {
+            return true;
+        }
+        double radius = this.getLeashRadius();
+        return home.distSqr(pos) <= radius * radius;
+    }
+
+    public boolean isNightTime() {
+        Level level = this.level();
+        if (level.dimensionType().hasFixedTime()) {
+            return false; // the Nether, the End: no day and night
+        }
+        long time = level.getDayTime() % 24000L;
+        return time >= NIGHT_START && time < NIGHT_END;
+    }
+
+    // Must be at home right now: it's night and there's a home to be in, or this one is pregnant and
+    // waits at the nest. GoHomeGoal brings them home, and they stay there.
+    public boolean mustBeHome() {
+        BlockPos home = this.getHomePos();
+        return home != null && (this.isNightTime() || (this.pregnant && this.nestPos != null));
+    }
+
+    // Stay where you are: it's raining, or it must be at home. The optional trips (foraging, collecting,
+    // building) check this.
+    public boolean shouldStayHome() {
+        return this.isRainyWeather() || this.mustBeHome();
+    }
+
+    // At home and hungry, with food in the nest stash it's allowed to eat: leave it to eat instead of
+    // being sent back to the nest block
+    public boolean isFeedingAtHome() {
+        BlockPos home = this.getHomePos();
+        return home != null && this.isHungry() && this.canEatStash()
+                && this.distanceToSqr(Vec3.atCenterOf(home)) <= 16.0
+                && this.hasEatableStash(home);
+    }
+
+    // Wandering mobs avoid picking spots outside the restriction, which keeps a Yukkuri near home
+    private void updateRestriction() {
+        BlockPos home = this.isLeashed() ? this.homeNestPos : null; // only newborns are kept near home
+        if (home == null) {
+            if (this.hasRestriction()) {
+                this.clearRestriction();
+            }
+            return;
+        }
+        int radius = this.getLeashRadius();
+        if (!this.hasRestriction() || !home.equals(this.getRestrictCenter())
+                || this.getRestrictRadius() != radius) {
+            this.restrictTo(home, radius);
+        }
+    }
+
+    // True while rain is falling in this Yukkuri's area, even if it's standing safely under cover.
+    // The optional trips (eating blocks, collecting food, building) check this so they stay put in the rain.
+    public boolean isRainyWeather() {
+        Level level = this.level();
+        return level.isRaining()
+                && isRainingAt(level, level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, this.blockPosition()));
+    }
+
+    // Breeding rules: needs to be full and share a nest with a partner of a different type
+    @Override
+    public boolean canFallInLove() {
+        return super.canFallInLove() && !this.pregnant && this.isFull() && this.hasNest() && this.hasNestPartner();
+    }
+
+    // Breeding rules: only its nest partner (a different type), both full, both close to the nest
+    @Override
+    public boolean canMate(Animal other) {
+        if (!super.canMate(other) || !(other instanceof YukkuriEntity partner)) {
+            return false;
+        }
+        return partner.getYukkuriType() != this.getYukkuriType()
+                && this.nestPos != null && this.nestPos.equals(partner.nestPos)
+                && !this.pregnant && !partner.pregnant
+                && this.isFull() && partner.isFull()
+                && this.isNearNest() && partner.isNearNest();
+    }
+
+    // Tell the player why an adult won't accept breeding food, instead of silently ignoring it
+    @Override
+    public InteractionResult mobInteract(Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (!this.level().isClientSide() && this.isFood(stack)
+                && !this.isBaby() && this.getAge() == 0 && !this.isInLove()) {
+            if (!this.hasNest()) {
+                this.trySettle(); // look right now, in case a nest or partner is available
+            }
+            String problem = !this.isFull() ? "message.yukkuricraft.not_full"
+                    : !this.hasNest() ? "message.yukkuricraft.no_nest"
+                    : !this.hasNestPartner() ? "message.yukkuricraft.no_partner"
+                    : null;
+            if (problem != null) {
+                player.displayClientMessage(Component.translatable(problem), true);
+                return InteractionResult.CONSUME;
+            }
+        }
+        return super.mobInteract(player, hand);
+    }
+
+    // What breeds adults and speeds up baby growth. Yukkuri love sweets!
+    @Override
+    public boolean isFood(ItemStack stack) {
+        return stack.is(Items.COOKIE) || stack.is(Items.SUGAR);
+    }
+
+    // Babies from breeding (or a spawn egg used on an adult) skip finalizeSpawn, so add the hat here
+    @Nullable
+    @Override
+    public AgeableMob getBreedOffspring(ServerLevel level, AgeableMob otherParent) {
+        // Used when a baby is made without a pregnancy (a spawn egg used on an adult)
+        YukkuriType otherType = otherParent instanceof YukkuriEntity other
+                ? other.getYukkuriType() : this.getYukkuriType();
+        EyeSet otherEyes = otherParent instanceof YukkuriEntity other
+                ? other.getEyeSet() : this.getEyeSet();
+        return this.createBaby(level, this.getYukkuriType(), otherType,
+                this.getEyeSet(), otherEyes, this.nestPos);
+    }
+
+    // How fast the walk animation must be before the hop plays (raise it if they hop while standing still)
+    private static final float MOVING_THRESHOLD = 0.02f;
+
+    // Client-side only: which stage's animation file the controller last used
+    private String lastAnimationStage = "";
+
+    @Override
+    public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
+        controllers.add(new AnimationController<>(this, "movement", 5, state -> {
+            // Each stage has its own animation file. When the stage changes, make the controller
+            // reload the animation from the new file instead of replaying the old one.
+            String stage = this.isNewborn() ? "pakokuri" : this.isBaby() ? "pkokuri" : "yukkuri";
+            if (!stage.equals(this.lastAnimationStage)) {
+                this.lastAnimationStage = stage;
+                state.getController().forceAnimationReset();
+            }
+            // GeckoLib's isMoving() needs a fairly fast walk, so slow babies never counted as moving.
+            // A lower threshold on the walk animation speed works for every stage.
+            boolean moving = this.walkAnimation.speed() > MOVING_THRESHOLD;
+            return state.setAndContinue(moving ? HOP : IDLE);
+        }));
+    }
+
+    @Override
+    public AnimatableInstanceCache getAnimatableInstanceCache() {
+        return cache;
+    }
+}

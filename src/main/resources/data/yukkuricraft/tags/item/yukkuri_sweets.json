@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:sweet_berries",
+    "minecraft:glow_berries",
+    "minecraft:cake",
+    "minecraft:cookie",
+    "minecraft:sugar",
+    "minecraft:pumpkin_pie",
+    "minecraft:honey_bottle"
+  ]
+}

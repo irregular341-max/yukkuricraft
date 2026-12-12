@@ -8,7 +8,6 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import yukkuricraft.entity.YukkuriEntity;
 
-import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 
@@ -51,8 +50,9 @@ public class EatDroppedFoodGoal extends Goal {
                 ItemEntity.class,
                 mob.getBoundingBox().inflate(SEARCH_RANGE, SEARCH_HEIGHT, SEARCH_RANGE),
                 item -> item.isAlive() && !item.hasPickUpDelay() && mob.canEat(item.getItem())
-                        // the nest stash is for babies; adults only take from it when nearly starving
-                        && (!YukkuriEntity.isStash(item) || mob.canEatStash())
+                        // the nest stash is for babies; adults only take from it when allowed, and leave
+                        // the sweets unless they're starving
+                        && (!YukkuriEntity.isStash(item) || mob.canEatStashItem(item.getItem()))
                         && mob.isWithinLeash(item.blockPosition()));
 
         if (food.isEmpty()) {

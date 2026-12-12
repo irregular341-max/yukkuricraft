@@ -18,7 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 // Each face is worth 3 for planks, 2 for any other built block, 1 for a natural block (dirt, stone, logs...)
 // and 0 for nothing solid. A perfect plank tunnel scores 27 (+2 for a clear opening); a dirt burrow scores 9.
 public final class NestQuality {
-    private static final int OPENING_BONUS = 2;
+    public static final int OPENING_BONUS = 2;
 
     private NestQuality() {
     }
@@ -79,6 +79,20 @@ public final class NestQuality {
             score += OPENING_BONUS;
         }
         return score;
+    }
+
+    // Both blocks must be dirt, with a solid roof above and solid floor below, so a finished burrow is
+    // covered from rain and the Yukkuri can walk in.
+    public static boolean canDigBurrow(Level level, BlockPos first, BlockPos second) {
+        return level.getBlockState(first).is(BlockTags.DIRT) && level.getBlockState(second).is(BlockTags.DIRT)
+                && isSturdy(level, first.above(), Direction.DOWN)
+                && isSturdy(level, second.above(), Direction.DOWN)
+                && isSturdy(level, first.below(), Direction.UP)
+                && isSturdy(level, second.below(), Direction.UP);
+    }
+
+    public static boolean isSturdy(Level level, BlockPos pos, Direction face) {
+        return level.getBlockState(pos).isFaceSturdy(level, pos, face);
     }
 
     // Best score over the four directions the opening could face, or 0 if none works

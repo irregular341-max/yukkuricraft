@@ -8,7 +8,6 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 import yukkuricraft.block.ModBlocks;
@@ -27,10 +26,12 @@ import java.util.List;
 // Sites are ranked by NestQuality (walls, ceiling and floor; planks best, then built blocks, then natural
 // ones), so a plank tunnel beats a stone one, which beats a dirt burrow. Distance only breaks ties.
 // A new nest is never closer than the minimum spacing to another Yukkuri's nest.
-// It does nothing if mobGriefing is off.
+// Without a nest, a Yukkuri weighs its options by score: if a dirt burrow it could dig would rate higher than
+// the best free nest it could adopt (a carpet under leaves, say), it digs; otherwise it adopts (see
+// YukkuriEntity.trySettle). It does nothing if mobGriefing is off.
 public class BuildNestGoal extends Goal {
-    private static final int SEARCH_RANGE = 8;
-    private static final int SEARCH_HEIGHT = 2;
+    private static final int SEARCH_RANGE = YukkuriEntity.BURROW_SEARCH_RANGE;
+    private static final int SEARCH_HEIGHT = YukkuriEntity.BURROW_SEARCH_HEIGHT;
     private static final int SITES_TO_TEST = 16;            // best sites to test for spacing and reachability
     private static final double REACH_DISTANCE_SQR = 2.25;  // 1.5 blocks, squared
     private static final int DIG_INTERVAL = 20;             // ticks per block dug
@@ -78,7 +79,7 @@ public class BuildNestGoal extends Goal {
         if (mob.isBaby() || mob.hasNest() || mob.shouldStayHome()) {
             return false;
         }
-        // Joining or adopting a nest beats building a new one
+        // Joining a pair, or adopting a nest that rates at least as well as a burrow it could dig, beats building
         if (mob.trySettle()) {
             return false;
         }
@@ -86,7 +87,12 @@ public class BuildNestGoal extends Goal {
             return false;
         }
         this.plan = findPlan();
-        return this.plan != null;
+        if (this.plan == null) {
+            // Nothing it can actually build after all: take the best free nest it passed over
+            mob.trySettle(false);
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -198,7 +204,7 @@ public class BuildNestGoal extends Goal {
                     || !mob.isFarEnoughFromNatal(pos)) {
                 continue;
             }
-            if (!isSturdy(level, pos.below(), Direction.UP)) {
+            if (!NestQuality.isSturdy(level, pos.below(), Direction.UP)) {
                 continue; // nothing to stand on
             }
 
@@ -221,7 +227,7 @@ public class BuildNestGoal extends Goal {
             for (Direction dir : Direction.Plane.HORIZONTAL) {
                 BlockPos first = spot.relative(dir);
                 BlockPos second = first.relative(dir);
-                if (canDigBurrow(level, first, second)) {
+                if (NestQuality.canDigBurrow(level, first, second)) {
                     // The nest goes in `second`; its entrance is `first`, which faces back toward the spot
                     int score = NestQuality.score(level, second, dir.getOpposite(), true);
                     sites.add(new Plan(spot, List.of(first, second), second, first, score, distance));
@@ -247,21 +253,5 @@ public class BuildNestGoal extends Goal {
     private boolean canReach(BlockPos pos) {
         Path path = mob.getNavigation().createPath(pos, 0);
         return path != null && path.canReach();
-    }
-
-    // Both blocks must be dirt, with a solid roof above and solid floor below, so the finished
-    // burrow is covered from rain and the Yukkuri can walk in.
-    private boolean canDigBurrow(Level level, BlockPos first, BlockPos second) {
-        BlockState a = level.getBlockState(first);
-        BlockState b = level.getBlockState(second);
-        return a.is(BlockTags.DIRT) && b.is(BlockTags.DIRT)
-                && isSturdy(level, first.above(), Direction.DOWN)
-                && isSturdy(level, second.above(), Direction.DOWN)
-                && isSturdy(level, first.below(), Direction.UP)
-                && isSturdy(level, second.below(), Direction.UP);
-    }
-
-    private boolean isSturdy(Level level, BlockPos pos, Direction face) {
-        return level.getBlockState(pos).isFaceSturdy(level, pos, face);
     }
 }

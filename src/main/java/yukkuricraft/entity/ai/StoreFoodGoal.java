@@ -58,14 +58,14 @@ public class StoreFoodGoal extends Goal {
         Vec3 center = Vec3.atCenterOf(nest);
 
         if (mob.distanceToSqr(center) <= ARRIVE_DISTANCE_SQR) {
+            mob.noteHomeRoute(true);
             mob.storeCarriedFood();
             return;
         }
         if (--repathDelay <= 0) {
             repathDelay = 10;
-            if (!mob.followRouteHome(speed)) {
-                mob.walkTo(center.x, center.y, center.z, speed, 0);
-            }
+            boolean routed = mob.followRouteHome(speed) || mob.walkTo(center.x, center.y, center.z, speed, 0);
+            mob.noteHomeRoute(routed);
         }
     }
 }

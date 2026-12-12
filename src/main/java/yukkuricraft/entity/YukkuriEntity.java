@@ -105,9 +105,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double YUKKURI_SPEED = 0.2;
 
     // Max health for each stage (2 health = 1 heart)
-    private static final double PAKOKURI_HEALTH = 1.0;
-    private static final double PKOKURI_HEALTH = 3.0;
-    private static final double YUKKURI_HEALTH = 6.0;
+    private static final double PAKOKURI_HEALTH = 4.0;
+    private static final double PKOKURI_HEALTH = 6.0;
+    private static final double YUKKURI_HEALTH = 8.0;
 
     // Hunger bar: 0 = starving, MAX_HUNGER = full. It drops 1 point every HUNGER_DECAY_TICKS (1200 = 1 minute).
     private static final int MAX_HUNGER = 20;
@@ -118,6 +118,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Items a Yukkuri will eat besides anything with food properties: edit data/yukkuricraft/tags/item/yukkuri_edible.json
     public static final TagKey<Item> EDIBLE = TagKey.create(Registries.ITEM,
             ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_edible"));
+    // Treats (sweet berries, cake, cookies, sugar...): adults leave these in the stash for the little ones
+    // unless they're starving. The list is data/yukkuricraft/tags/item/yukkuri_sweets.json.
+    public static final TagKey<Item> SWEETS = TagKey.create(Registries.ITEM,
+            ResourceLocation.fromNamespaceAndPath(Yukkuricraft.MOD_ID, "yukkuri_sweets"));
 
     // Blocks a Yukkuri will break and eat (crops are always included): data/yukkuricraft/tags/block/yukkuri_edible_blocks.json
     public static final TagKey<Block> EDIBLE_BLOCKS = TagKey.create(Registries.BLOCK,
@@ -156,6 +160,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int STASH_RADIUS = 3;          // blocks around the nest that count as its stash
     private static final int STASH_CAPACITY = 48;       // stop collecting once the stash holds this many items
     private static final int STARVING_HUNGER = 4;       // adults may eat from the stash at or below this
+    private static final int HAUL_EAT_HUNGER = FULL_HUNGER; // at home, an adult tops up from its own haul until this full
+
+    // Abandoning a home it can't get back to: after this long without finding any way there, it gives up on it
+    private static final int ABANDON_AFTER_TICKS = 1200;    // 60 seconds
+    private static final int HOME_FAIL_GAP_TICKS = 200;     // a pause this long between failures starts the count again
+    private static final int ABANDONED_MEMORY_TICKS = 12000; // it won't take an abandoned nest back for 10 minutes
 
     // Newborns (Pakokuri) stay within this many blocks of the nest they were born at. Nobody older has a
     // leash: adolescents and adults roam as far as they like, because the trail they leave leads them home.
@@ -256,6 +266,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final float EYE_MUTATION_CHANCE = 0.05f;
     private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
     private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
+    private long homeBlockedSince = -1;       // game time it first couldn't find a way home (-1 = it can)
+    private long homeBlockedLast = -1;        // game time of its latest failed attempt
+    private final Map<BlockPos, Long> abandonedNests = new HashMap<>(); // nest -> game time it's forgotten
     private int postpartumTicks;
 
     private int lastCarryTick;   // when it last picked something up
@@ -622,6 +635,87 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return this.nestPos != null;
     }
 
+    // ---- Abandoning a home it can't reach ----
+
+    // Called each time it tries to get home: routeFound says whether it found any way there. If it keeps
+    // failing for a full minute (it's walled in, the way is flooded or blocked), it gives the home up.
+    public void noteHomeRoute(boolean routeFound) {
+        if (routeFound) {
+            this.homeBlockedSince = -1;
+            return;
+        }
+        long now = this.level().getGameTime();
+        if (this.homeBlockedSince < 0 || now - this.homeBlockedLast > HOME_FAIL_GAP_TICKS) {
+            this.homeBlockedSince = now; // a new run of failures
+        }
+        this.homeBlockedLast = now;
+        if (now - this.homeBlockedSince >= ABANDON_AFTER_TICKS) {
+            this.abandonHome();
+        }
+    }
+
+    // Gives up the nest (an adult) or birth nest (a baby) for good: it becomes free to settle or dig
+    // somewhere else, and won't take the same nest back for a while.
+    public void abandonHome() {
+        this.homeBlockedSince = -1;
+        long forgetAt = this.level().getGameTime() + ABANDONED_MEMORY_TICKS;
+        if (this.isBaby()) {
+            if (this.homeNestPos != null) {
+                this.abandonedNests.put(this.homeNestPos.immutable(), forgetAt);
+                this.homeNestPos = null;
+            }
+        } else if (this.nestPos != null) {
+            this.abandonedNests.put(this.nestPos.immutable(), forgetAt);
+            this.nestPos = null;
+        }
+        this.getNavigation().stop();
+        this.playSound(SoundEvents.VILLAGER_NO, 0.6f, 1.4f);
+    }
+
+    // Is this a nest it gave up on recently?
+    public boolean isAbandoned(BlockPos pos) {
+        if (this.abandonedNests.isEmpty()) {
+            return false;
+        }
+        long now = this.level().getGameTime();
+        this.abandonedNests.values().removeIf(forgetAt -> forgetAt <= now);
+        for (BlockPos gone : this.abandonedNests.keySet()) {
+            if (gone.distSqr(pos) <= 4.0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- Moving to a better nest ----
+
+    // Is this one free to leave its nest for a better one? Only a lone adult: a pair would be split up, and
+    // a nest with young still being fed can't be left behind.
+    public boolean canRelocateNest() {
+        return !this.isBaby() && this.nestPos != null && !this.pregnant && this.postpartumTicks <= 0
+                && getNestOccupants(this.level(), this.nestPos).size() <= 1
+                && !nestHasYoung(this.level(), this.nestPos);
+    }
+
+    public static boolean nestHasYoung(Level level, BlockPos nest) {
+        return !level.getEntitiesOfClass(YukkuriEntity.class, new AABB(nest).inflate(NEST_LOOKUP_RADIUS),
+                y -> y.isAlive() && y.isBaby() && nest.equals(y.homeNestPos)).isEmpty();
+    }
+
+    // Moves in to a new nest, taking the stash with it
+    public void moveNest(BlockPos newNest) {
+        BlockPos old = this.nestPos;
+        this.setNestPos(newNest);
+        if (old == null) {
+            return;
+        }
+        for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class,
+                new AABB(old).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
+            item.setPos(newNest.getX() + 0.5, newNest.getY() + 0.3, newNest.getZ() + 0.5);
+            item.setDeltaMovement(Vec3.ZERO);
+        }
+    }
+
     private boolean isNearNest() {
         return this.nestPos != null
                 && this.distanceToSqr(Vec3.atCenterOf(this.nestPos)) <= BREEDING_NEST_RADIUS * BREEDING_NEST_RADIUS;
@@ -681,7 +775,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 this.getBoundingBox().inflate(JOIN_SEARCH_RADIUS),
                 y -> y != this && !y.isBaby() && y.nestPos != null
                         && y.getYukkuriType() != this.getYukkuriType()
-                        && this.isFarEnoughFromNatal(y.nestPos))) {
+                        && this.isFarEnoughFromNatal(y.nestPos)
+                        && !this.isAbandoned(y.nestPos))) {
             double distance = this.distanceToSqr(other);
             if (distance < bestDistance && getNestOccupants(level, other.nestPos).size() == 1) {
                 bestDistance = distance;
@@ -702,7 +797,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 origin.offset(NEST_SEARCH_RADIUS, NEST_SEARCH_HEIGHT, NEST_SEARCH_RADIUS))) {
             // cheap checks first, the entity search in isNestSpotFree last
             if (!level.isLoaded(pos) || !isNestBlock(level.getBlockState(pos)) || !isRoofed(level, pos)
-                    || !this.isFarEnoughFromNatal(pos)) {
+                    || !this.isFarEnoughFromNatal(pos) || this.isAbandoned(pos)) {
                 continue;
             }
             // Prefer the best-built nest (walls, planks, a tunnel shape); distance only breaks ties
@@ -772,6 +867,48 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return this.isBaby() || this.pregnant || this.postpartumTicks > 0 || this.hunger <= STARVING_HUNGER;
     }
 
+    // May this Yukkuri eat this particular item from the stash? Babies eat anything. An adult who is starving
+    // eats anything. A pregnant or new-mother adult eats the stash too, but leaves the sweets for the little ones.
+    public boolean canEatStashItem(ItemStack stack) {
+        if (this.isBaby() || this.hunger <= STARVING_HUNGER) {
+            return true;
+        }
+        return this.canEatStash() && !stack.is(SWEETS);
+    }
+
+    // Is there anything in the stash at this nest that this Yukkuri is allowed (and hungry enough) to eat?
+    private boolean hasEatableStash(BlockPos nest) {
+        for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class,
+                new AABB(nest).inflate(STASH_RADIUS), YukkuriEntity::isStash)) {
+            if (item.isAlive() && this.canEat(item.getItem()) && this.canEatStashItem(item.getItem())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Home from a hunt: an adult eats what it brought back first, before it adds to the stash. It leaves the
+    // sweets for the stash unless it's starving, and stops once it's full enough.
+    private void eatFromHaul() {
+        if (this.isBaby()) {
+            return;
+        }
+        ItemStack carried = this.getMainHandItem();
+        boolean ate = false;
+        while (!carried.isEmpty() && this.hunger < HAUL_EAT_HUNGER && hungerValue(carried) > 0
+                && (!carried.is(SWEETS) || this.hunger <= STARVING_HUNGER)) {
+            this.eat(carried);
+            carried.shrink(1);
+            ate = true;
+        }
+        if (ate) {
+            this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+        }
+        if (carried.isEmpty()) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+        }
+    }
+
     // Well-fed adults with a nest collect food for it, until the stash is full
     public boolean wantsToStockUp() {
         return !this.isBaby()
@@ -792,6 +929,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Puts the carried food on the ground at the nest as stash items: tagged so adults leave it alone
     // and set never to despawn. Players can still pick it up.
     public void storeCarriedFood() {
+        this.eatFromHaul();
         ItemStack carried = this.getMainHandItem();
         if (carried.isEmpty() || this.nestPos == null) {
             return;
@@ -1576,7 +1714,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         BlockPos home = this.getHomePos();
         return home != null && this.isHungry() && this.canEatStash()
                 && this.distanceToSqr(Vec3.atCenterOf(home)) <= 16.0
-                && countStash(this.level(), home) > 0;
+                && this.hasEatableStash(home);
     }
 
     // Wandering mobs avoid picking spots outside the restriction, which keeps a Yukkuri near home
@@ -1673,7 +1811,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         controllers.add(new AnimationController<>(this, "movement", 5, state -> {
             // Each stage has its own animation file. When the stage changes, make the controller
             // reload the animation from the new file instead of replaying the old one.
-            String stage = this.isNewborn() ? "akokuri" : this.isBaby() ? "kokuri" : "yukuri";
+            String stage = this.isNewborn() ? "pakokuri" : this.isBaby() ? "pkokuri" : "yukkuri";
             if (!stage.equals(this.lastAnimationStage)) {
                 this.lastAnimationStage = stage;
                 state.getController().forceAnimationReset();

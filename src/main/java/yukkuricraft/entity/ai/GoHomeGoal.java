@@ -16,6 +16,7 @@ import java.util.EnumSet;
 // Adolescents and adults have no leash: they can roam anywhere, and the trail they leave leads them home.
 // The way back is the trail of breadcrumbs it left on the way out (see YukkuriEntity.followRouteHome), so it
 // retraces a route it knows is walkable. With no trail left it paths straight to the nest.
+// If it can't find any way home for a full minute (it's trapped or walled in), it abandons that home.
 // Once home at night it stays there: the other goals check shouldStayHome().
 public class GoHomeGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
@@ -98,19 +99,21 @@ public class GoHomeGoal extends Goal {
         if (distanceToHomeSqr() <= FINAL_APPROACH_SQR && isClearLine(spot)) {
             mob.getNavigation().stop();
             mob.getMoveControl().setWantedPosition(spot.x, spot.y, spot.z, speed);
+            mob.noteHomeRoute(true);
             return;
         }
 
         if (--repathDelay <= 0) {
             repathDelay = 10;
             // Retrace the trail it left on the way out; with no trail left, find a route to the nest
-            if (!mob.followRouteHome(speed)) {
-                boolean pathFound = mob.walkTo(spot.x, spot.y, spot.z, speed, 0);
-                if (DEBUG && !pathFound) {
-                    System.out.println("[GoHomeGoal] no walkable route to " + mob.getHomePos()
-                            + " from " + mob.blockPosition());
-                }
+            boolean routed = mob.followRouteHome(speed)
+                    || mob.walkTo(spot.x, spot.y, spot.z, speed, 0);
+            if (DEBUG && !routed) {
+                System.out.println("[GoHomeGoal] no walkable route to " + mob.getHomePos()
+                        + " from " + mob.blockPosition());
             }
+            // A long run of "no way home" makes it give the home up (see YukkuriEntity.abandonHome)
+            mob.noteHomeRoute(routed);
         }
     }
 
