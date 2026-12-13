@@ -7,7 +7,8 @@ import net.minecraft.util.RandomSource;
 //   assets/yukkuricraft/textures/entity/eyes/<name>_kokuri.png
 // (newborns have no eye styles, so no pakokuri texture is needed). No model edits are needed.
 public enum EyeSet {
-    BASIC_EYES("basic_eyes");
+    BASIC_EYES("basic_eyes"),
+    SHARP_EYES("sharp_eyes");
 
     private final String name;
 
