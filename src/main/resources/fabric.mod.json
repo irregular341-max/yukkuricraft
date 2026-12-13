@@ -17,12 +17,8 @@
 	"icon": "assets/yukkuricraft/icon.png",
 	"environment": "*",
 	"entrypoints": {
-		"main": [
-			"yukkuricraft.Yukkuricraft"
-		],
-		"client": [
-			"yukkuricraft.client.YukkuriCraftClient"
-		]
+		"main": [ "yukkuricraft.Yukkuricraft" ],
+		"client": [ "yukkuricraft.YukkuricraftClient" ]
 	},
 	"mixins": [
 		"yukkuricraft.mixins.json",

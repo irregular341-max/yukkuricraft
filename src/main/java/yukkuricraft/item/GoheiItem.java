@@ -21,14 +21,16 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import yukkuricraft.block.ModBlocks;
-import yukkuricraft.entity.EasyPlace;
 import yukkuricraft.entity.NestContainer;
 import yukkuricraft.entity.NestStash;
 import yukkuricraft.entity.YukkuriEntity;
+import yukkuricraft.network.GoheiReportPayload;
+
 
 // A shrine wand.
-//  - Right-click a Yukkuri: read out what it knows (nest, hunger, pregnancy, breeding...) and turn on or off a trail
-//    of particles showing its paths while you hold the gohei. See YukkuriEntity.inspect.
+//  - Right-click a Yukkuri: open a window of what it knows (nest, hunger, pregnancy, breeding...) and turn on or off a trail
+//    of particles showing its paths while you hold the gohei. See YukkuriEntity.inspect. Sneak + right-click a
+//    Yukkuri: just the particles, no window.
 //  - Left-click a Yukkuri: it forgets everything it has learned about the world (and isn't hurt).
 //  - Right-click a nest (the nest block, or a carpet a Yukkuri lives on): open it like a chest (nine slots) to see
 //    and change its food stash. Sneak + right-click instead explains how good its easy place is, face by face.
@@ -72,6 +74,17 @@ public class GoheiItem extends Item {
         return player.getOffhandItem().is(ModItems.GOHEI) ? modeOf(player.getOffhandItem()) : null;
     }
 
+    // Changes what the path particles show (from sneak + right-click in the air, or the window's Mode button)
+    public static void cycleMode(Player player, ItemStack stack) {
+        TraceMode next = modeOf(stack).next();
+        CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> tag.putInt(MODE_KEY, next.ordinal()));
+        player.displayClientMessage(Component.literal("Gohei shows " + next.getLabel()), true);
+    }
+
+    public static void cycleMode(Player player) {
+        cycleMode(player, player.getMainHandItem().is(ModItems.GOHEI) ? player.getMainHandItem() : player.getOffhandItem());
+    }
+
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
@@ -79,9 +92,7 @@ public class GoheiItem extends Item {
             return InteractionResultHolder.pass(stack);
         }
         if (!level.isClientSide()) {
-            TraceMode next = modeOf(stack).next();
-            CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> tag.putInt(MODE_KEY, next.ordinal()));
-            player.displayClientMessage(Component.literal("Gohei shows " + next.getLabel()), true);
+            cycleMode(player, stack);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }
@@ -93,7 +104,11 @@ public class GoheiItem extends Item {
             return InteractionResult.PASS;
         }
         if (!player.level().isClientSide()) {
-            yukkuri.inspect(player);
+            if (player.isShiftKeyDown()) {
+                yukkuri.togglePaths(player); // just the particles, no window
+            } else {
+                yukkuri.inspect(player);
+            }
         }
         return InteractionResult.sidedSuccess(player.level().isClientSide());
     }
@@ -127,12 +142,6 @@ public class GoheiItem extends Item {
 
     // Who lives here, and why its easy place scores what it does
     private static void explainNest(ServerPlayer player, ServerLevel level, BlockPos pos) {
-        player.sendSystemMessage(Component.literal("--- Nest at " + pos.getX() + " " + pos.getY() + " " + pos.getZ() + " ---"));
-        player.sendSystemMessage(Component.literal(YukkuriEntity.describeFamily(level, pos) + ", litters "
-                + YukkuriEntity.countLitters(level, pos) + "/" + YukkuriEntity.MAX_LITTERS
-                + ", stash " + YukkuriEntity.countStash(level, pos) + " items"));
-        for (String line : EasyPlace.find(level, pos).explain(level)) {
-            player.sendSystemMessage(Component.literal(line));
-        }
+        GoheiReportPayload.send(player, YukkuriEntity.nestReport(level, pos, player));
     }
 }

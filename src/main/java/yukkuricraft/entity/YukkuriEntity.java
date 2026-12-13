@@ -77,7 +77,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
@@ -88,7 +90,11 @@ import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
+import yukkuricraft.network.GoheiReport;
+import yukkuricraft.network.GoheiReport.Entry;
+import yukkuricraft.network.GoheiReportPayload;
 import yukkuricraft.entity.ai.FeedYoungGoal;
+import yukkuricraft.entity.ai.FollowCompanionGoal;
 import yukkuricraft.entity.ai.CollectFoodGoal;
 import yukkuricraft.entity.ai.EatBlocksGoal;
 import yukkuricraft.entity.ai.EatStashGoal;
@@ -283,6 +289,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int EAT_CARRIED_INTERVAL = 20;         // a hungry Yukkuri checks its hands this often
     private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
     private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
+    private static final int HUNGER_WARN = 8;                  // the gohei colours hunger at or below this yellow
+    private static final int HUNGER_BAD = 3;                   // and at or below this red
     private static final int MAX_GROUNDS_SHOWN = 5;             // the gohei lists this many hunting grounds
     private static final int MEMORY_TIDY_INTERVAL = 1200;        // tidies its map memory this often (1 minute)
     private static final int MEMORY_TIDY_TESTS = 40;             // waypoint pairs checked for merging per tidy-up
@@ -301,6 +309,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public static final int BURROW_SEARCH_HEIGHT = 2;
     private static final double OWN_HOME_IGNORE_SQR = 36.0; // within 6 blocks of its own nest is "home", not a hunting ground
     private static final int BUILD_MIN_HUNGER = 10;       // too hungry to dig a burrow below this
+    private static final int PAIR_RADIUS = 12;           // two nestless adults of different types this close pair up
     private static final int JOIN_SEARCH_RADIUS = 32;     // how far to look for a nest with a free place
     private static final int NEST_LOOKUP_RADIUS = 48;     // how far to look for a nest's residents
     private static final int NEST_MIN_SPACING = 8;        // nests must be at least this far apart
@@ -377,6 +386,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private int postpartumTicks;
     private long litterId;                    // babies born together share this (the game time of the birth)
 
+    private UUID companionId;               // the adult of a different type it has paired up with, even before it has a nest. Saved.
     private boolean wife;                   // took the wife's role when it first got pregnant: keeps house and has the litters
     private boolean husband;                // lives with a wife, and does the hunting
     private boolean hasPartnerAtNest = true; // another adult lives at its nest (worked out every nest check)
@@ -453,6 +463,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.putInt("Hunger", this.hunger);
         tag.putBoolean("Hunter", this.bornHunter);
         tag.putBoolean("Wife", this.wife);
+        if (this.companionId != null) {
+            tag.putUUID("Companion", this.companionId);
+        }
         putPos(tag, "Nest", this.nestPos);
         putPos(tag, "Home", this.homeNestPos);
         if (!this.waypoints.isEmpty()) {
@@ -547,6 +560,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.postpartumTicks = tag.getInt("Postpartum");
         this.litterId = tag.getLong("Litter");
         this.wife = tag.getBoolean("Wife");
+        this.companionId = tag.hasUUID("Companion") ? tag.getUUID("Companion") : null;
         if (tag.contains("Hunter")) {
             this.bornHunter = tag.getBoolean("Hunter"); // older saves keep the roll made when they were loaded
         }
@@ -626,6 +640,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(6, new CollectFoodGoal(this, 1.0));
         this.goalSelector.addGoal(6, new EatBlocksGoal(this, 1.0, true));
         this.goalSelector.addGoal(6, new BuildNestGoal(this, 1.0));
+        this.goalSelector.addGoal(6, new FollowCompanionGoal(this, 1.0));
         this.goalSelector.addGoal(6, new DisperseGoal(this, 1.0));
         // Set off for a remembered food site. Low priority, so any food found on the way takes over.
         this.goalSelector.addGoal(7, new RevisitFoodGoal(this, 1.0));
@@ -790,80 +805,119 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final DustParticleOptions DEAD_END_DUST = new DustParticleOptions(new Vector3f(1.0f, 0.6f, 0.0f), 3.0f);
     private static final DustParticleOptions NODE_DUST = new DustParticleOptions(new Vector3f(0.6f, 0.85f, 1.0f), 2.6f);
 
-    // Called when a player right-clicks this Yukkuri with a gohei: reads out what it knows, and turns the
+    // Shift-clicking with the gohei: just the path display, no window
+    public void togglePaths(Player player) {
+        this.togglePaths();
+        player.displayClientMessage(Component.literal(this.traceTicks > 0
+                ? "Showing its paths while you hold the gohei (shift-click again to hide)"
+                : "Path display off"), true);
+    }
+
+    private void togglePaths() {
+        this.traceTicks = this.traceTicks > 0 ? 0 : TRACE_TICKS;
+    }
+
+    // Called when a player right-clicks this Yukkuri with a gohei: opens a window of what it knows, and turns the
     // path display on (or off if it was already on)
     public void inspect(Player player) {
-        this.traceTicks = this.traceTicks > 0 ? 0 : TRACE_TICKS;
+        this.togglePaths();
+        this.sendReport(player);
+    }
 
-        String stage = this.getStage().label;
-        String eyes = this.getEyeSet().getName();
-        say(player, "--- " + capitalize(this.getYukkuriType().getName())
-                + " " + stage + ", " + eyes + " ---");
+    public void sendReport(Player player) {
+        if (player instanceof ServerPlayer serverPlayer) {
+            GoheiReportPayload.send(serverPlayer, this.buildReport(player));
+        }
+    }
 
-        String hungerLine = "Hunger " + this.hunger + "/" + MAX_HUNGER;
+    private static int hungerLevel(int hunger) {
+        return hunger <= HUNGER_BAD ? GoheiReport.BAD : hunger <= HUNGER_WARN ? GoheiReport.WARN : GoheiReport.NORMAL;
+    }
+
+    // The gohei's report: Status, Family, Nest, Food and Map tabs. The compact view shows the lines marked compact,
+    // and anything that is a warning or a problem.
+    private GoheiReport buildReport(Player player) {
+        Level level = this.level();
+        GoheiReport.Builder b = GoheiReport.builder(capitalize(this.getYukkuriType().getName()) + " "
+                + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId());
+
+        b.tab("Status");
+        b.add("Hunger", this.hunger + "/" + MAX_HUNGER).bar(this.hunger * 100 / MAX_HUNGER)
+                .level(hungerLevel(this.hunger)).compact();
         if (this.isBaby()) {
             // Shown against the best pace for its stage, so a full baby reads 100%
-            hungerLine += ", growing at " + Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100) + "% pace";
+            int pace = (int) Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100);
+            b.add("Growing at", pace + "% pace").bar(pace).level(pace < 50 ? GoheiReport.WARN : GoheiReport.NORMAL)
+                    .compact();
         }
-        say(player, hungerLine);
-
         if (this.pregnant) {
             int seconds = Math.max(0, this.gestationTicks) / 20;
-            say(player, "Pregnant: " + this.litterSize + " expected, due in about "
-                    + seconds + "s" + (this.nestPos != null && !this.hasPartnerAtNest
-                    ? ", no partner left, so it hunts for itself, slowly" : ""));
+            boolean alone = this.nestPos != null && !this.hasPartnerAtNest;
+            Entry pregnancy = b.add("Pregnant", this.litterSize + " expected, due in about " + seconds + "s"
+                    + (alone ? ", no partner left, so it hunts for itself, slowly" : "")).compact();
+            if (alone) {
+                pregnancy.warn();
+            }
         } else if (this.postpartumTicks > 0) {
-            say(player, "Recovering from giving birth");
+            b.add("Recovering", "from giving birth").compact();
         }
+        if (this.homeBlockedSince >= 0) {
+            b.add("Home", "can't find a way there").bad().compact();
+        }
+        b.add("Doing", this.describeGoals()
+                + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to "
+                + describePos(this.routeTarget, player))).compact();
+        if (!this.getMainHandItem().isEmpty()) {
+            b.add("Carrying", this.getMainHandItem().getCount() + " " + this.getMainHandItem().getHoverName().getString());
+        }
+        if (level.isRaining()) {
+            b.add("Rain", this.rainStatus()).level(this.isInRain() && !this.isWearingHat() ? GoheiReport.BAD
+                    : GoheiReport.NORMAL).compact();
+        }
+        b.add("Path display", this.traceTicks > 0 ? "on while you hold the gohei" : "off").good();
 
-        if (this.wife) {
-            say(player, "Role: wife, she has the litters and stays home to look after the little ones");
-        } else if (this.husband) {
-            say(player, "Role: husband, he hunts while his wife looks after the little ones");
+        b.tab("Family");
+        YukkuriEntity companion = this.getCompanion();
+        if (companion != null) {
+            b.add("Paired with", "a " + companion.getYukkuriType().getName() + (this.nestPos == null
+                    ? ", and they have no nest yet" + (this.waitsForCompanionToBuild()
+                    ? ": it stays with its mate, who builds it" : ": it builds the nest") : "")).at(companion.blockPosition())
+                    .compact();
         }
-        if (this.nestPos != null) {
-            int residents = getNestOccupants(this.level(), this.nestPos).size();
-            say(player, "Nest: " + describePos(this.nestPos, player)
-                    + ", " + residents + " adult(s) living there, " + describeYoung(this.level(), this.nestPos)
-                    + ", stash " + countStash(this.level(), this.nestPos) + " items (munch-munch for "
-                    + stashFoodPoints(this.level(), this.nestPos) + " of the " + dailyFoodNeed(this.level(), this.nestPos)
-                    + " it needs for a day)");
-            EasyPlace place = EasyPlace.find(this.level(), this.nestPos);
-            say(player, "Easy place: " + place.describe() + ", quality " + place.score());
-            say(player, "Litters at this nest: " + countLitters(this.level(), this.nestPos)
-                    + " of " + MAX_LITTERS);
-        } else {
-            say(player, "Nest: none (" + this.whyNoNest() + ")");
+        if (this.wife) {
+            b.add("Role", "wife, she has the litters and stays home to look after the little ones").compact();
+        } else if (this.husband) {
+            b.add("Role", "husband, he hunts while his wife looks after the little ones").compact();
+        }
+        b.add("Breeding", this.breedingStatus()).level(this.breedingStatus().equals("ready") ? GoheiReport.GOOD
+                : GoheiReport.NORMAL).compact();
+        if (this.isBaby() && this.homeNestPos != null) {
+            if (this.orphaned) {
+                b.add("Fed by", "nobody, its parents are gone, so it munch-munches the stash itself").warn();
+            } else {
+                b.add("Fed by", "its parents (it can't munch-munch the stash itself)");
+            }
+        } else if (this.feedRole == FeedRole.KEEPER) {
+            b.add("Feeding the little ones", "keeping house, staying home to feed them");
+        } else if (this.feedRole == FeedRole.PERIODIC) {
+            b.add("Feeding the little ones", "coming back to feed them");
         }
         if (this.homeNestPos != null) {
-            say(player, "Birth nest: " + describePos(this.homeNestPos, player)
-                    + ", " + describeYoung(this.level(), this.homeNestPos));
+            b.add("Birth nest", describePos(this.homeNestPos, player) + ", " + describeYoung(level, this.homeNestPos))
+                    .at(this.homeNestPos);
         }
-        say(player, "Breeding: " + this.breedingStatus());
-        if (this.isBaby() && this.homeNestPos != null) {
-            say(player, this.orphaned
-                    ? "Fed by: nobody, its parents are gone, so it munch-munches the stash itself"
-                    : "Fed by: its parents (it can't munch-munch the stash itself)");
-        } else if (this.feedRole == FeedRole.KEEPER) {
-            say(player, "Feeding the little ones: keeping house, staying home to feed them");
-        } else if (this.feedRole == FeedRole.PERIODIC) {
-            say(player, "Feeding the little ones: coming back to feed them");
+
+        b.tab("Nest");
+        if (this.nestPos != null) {
+            addNestLines(b, level, this.nestPos, player);
+        } else {
+            b.add("Nest", "none (" + this.whyNoNest() + ")").warn().compact();
         }
-        say(player, "Foraging: " + this.foragingStatus());
-        if (this.level().isRaining()) {
-            say(player, "Rain: " + this.rainStatus());
-        }
-        say(player, "Doing: " + this.describeGoals()
-                + (this.route.isEmpty() || this.routeTarget == null ? "" : ", following a route to " + describePos(this.routeTarget, player)));
-        if (!this.getMainHandItem().isEmpty()) {
-            say(player, "Carrying: " + this.getMainHandItem().getCount() + " "
-                    + this.getMainHandItem().getHoverName().getString());
-        }
-        long now = this.level().getGameTime();
-        say(player, "Remembers " + this.foodSites.size() + " Mr. Hunting Ground(s) and "
-                + this.waypoints.size() + " waypoint(s), " + this.waypoints.countDeadEnds(now, DEAD_END_EXPIRY)
-                + " of them dead ends, and " + this.explored.blockedCount() + " area(s) it can't get to; it has given up on "
-                + this.explored.forsakenCount() + " area(s) for good");
+
+        b.tab("Food");
+        b.add("Foraging", this.foragingStatus()).compact();
+        long now = level.getGameTime();
+        b.add("Remembers", this.foodSites.size() + " Mr. Hunting Ground(s)");
         int shown = 0;
         for (FoodSite site : this.foodSites) {
             if (shown++ >= MAX_GROUNDS_SHOWN) {
@@ -872,14 +926,73 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             String amount = site.isSurveyed() ? site.abundance().label() : "not sure how much";
             boolean resting = now < site.depletedUntil || (site.isSurveyed()
                     && site.abundance().ordinal() <= Abundance.SOME.ordinal() && now - site.surveyed < SOME_RETURN_WAIT_TICKS);
-            String note = now < site.unreachableUntil ? " (couldn't get there last time, will try again soon)"
+            boolean unreachable = now < site.unreachableUntil;
+            String note = unreachable ? " (couldn't get there last time, will try again soon)"
                     : resting ? " (waiting for it to sprout up, easy!)" : "";
-            say(player, "  Mr. Hunting Ground " + describePos(site.pos, player) + ": "
-                    + amount + note);
+            Entry ground = b.add("Mr. Hunting Ground", describePos(site.pos, player) + ": " + amount + note).at(site.pos);
+            if (unreachable) {
+                ground.warn();
+            }
         }
-        say(player, this.traceTicks > 0
-                ? "Showing its paths while you hold the gohei (use again to hide)"
-                : "Path display off");
+
+        b.tab("Map");
+        b.add("Waypoints", this.waypoints.size() + " (" + this.waypoints.countDeadEnds(now, DEAD_END_EXPIRY)
+                + " of them dead ends)");
+        b.add("Can't get to", this.explored.blockedCount() + " area(s)");
+        Entry forsaken = b.add("Given up on", this.explored.forsakenCount() + " area(s) for good");
+        if (this.explored.forsakenCount() > 0) {
+            forsaken.warn();
+        }
+        if (!this.route.isEmpty() && this.routeTarget != null) {
+            b.add("Following a route to", describePos(this.routeTarget, player)).at(this.routeTarget);
+        }
+        return b.build();
+    }
+
+    // Who lives at a nest and how it is doing: the Nest tab (and the nest report). The first lines are the summary.
+    private static void addNestLines(GoheiReport.Builder b, Level level, BlockPos nest, Player viewer) {
+        b.add("Nest", describePos(nest, viewer)).at(nest).compact();
+        EasyPlace place = EasyPlace.find(level, nest);
+        b.add("Easy place", place.describe() + ", quality " + place.score());
+        List<YukkuriEntity> adults = getNestOccupants(level, nest);
+        b.add("Living there", describeFamily(level, nest)).compact();
+        int litters = countLitters(level, nest);
+        b.add("Litters", litters + " of " + MAX_LITTERS).level(litters >= MAX_LITTERS ? GoheiReport.WARN
+                : GoheiReport.NORMAL);
+        for (YukkuriEntity adult : adults) {
+            String role = adult.wife ? ", wife" : adult.husband ? ", husband" : "";
+            b.add(capitalize(adult.getYukkuriType().getName()), adult.getStage().label + role + ", hunger "
+                    + adult.hunger + "/" + MAX_HUNGER).bar(adult.hunger * 100 / MAX_HUNGER)
+                    .level(hungerLevel(adult.hunger)).at(adult.blockPosition());
+        }
+        int have = stashFoodPoints(level, nest);
+        int need = dailyFoodNeed(level, nest);
+        b.add("Stash", countStash(level, nest) + " items, munch-munch for " + have + " of the " + need
+                        + " needed for a day").bar(need <= 0 ? 100 : have * 100 / need)
+                .level(have < need / 2 ? GoheiReport.WARN : GoheiReport.NORMAL).compact();
+        if (level instanceof ServerLevel serverLevel) {
+            Map<String, Integer> totals = new LinkedHashMap<>();
+            for (ItemStack stack : NestStash.get(serverLevel).snapshot(nest)) {
+                totals.merge(stack.getHoverName().getString(), stack.getCount(), Integer::sum);
+            }
+            if (totals.isEmpty()) {
+                b.add("In the stash", "nothing").warn();
+            }
+            totals.forEach((name, count) -> b.add(name, "x" + count));
+        }
+    }
+
+    // The report for a nest (sneak + right-click it with the gohei): who lives there, and why its easy place
+    // scores what it does
+    public static GoheiReport nestReport(ServerLevel level, BlockPos nest, Player viewer) {
+        GoheiReport.Builder b = GoheiReport.builder("Nest at " + nest.getX() + " " + nest.getY() + " " + nest.getZ(), -1);
+        b.tab("Nest");
+        addNestLines(b, level, nest, viewer);
+        b.tab("Easy place");
+        for (String line : EasyPlace.find(level, nest).explain(level)) {
+            b.parse(line);
+        }
+        return b.build();
     }
 
     // For the gohei, while it rains: is it getting wet, and can it run home?
@@ -1493,6 +1606,74 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return false;
     }
 
+    // The adult it paired up with (in the wild, or at a nest), if it is loaded and still a valid mate
+    @Nullable
+    public YukkuriEntity getCompanion() {
+        if (this.companionId == null || !(this.level() instanceof ServerLevel serverLevel)) {
+            return null;
+        }
+        if (serverLevel.getEntity(this.companionId) instanceof YukkuriEntity other && other.isAlive() && !other.isBaby()
+                && other.getYukkuriType() != this.getYukkuriType()
+                && (other.companionId == null || other.companionId.equals(this.getUUID()))) {
+            return other;
+        }
+        return null;
+    }
+
+    // Of a pair with no nest, the one with the lower id builds it, and the other waits with it
+    public boolean waitsForCompanionToBuild() {
+        YukkuriEntity companion = this.getCompanion();
+        return companion != null && companion.nestPos == null && this.getUUID().compareTo(companion.getUUID()) > 0;
+    }
+
+    public boolean companionHasNest() {
+        YukkuriEntity companion = this.getCompanion();
+        return companion != null && companion.nestPos != null;
+    }
+
+    // Two adults of different types, both without a nest and without a mate, who meet in the wild pair up
+    private void findCompanion() {
+        if (this.isBaby() || this.getCompanion() != null) {
+            return;
+        }
+        YukkuriEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (YukkuriEntity other : this.level().getEntitiesOfClass(YukkuriEntity.class,
+                this.getBoundingBox().inflate(PAIR_RADIUS),
+                y -> y != this && y.isAlive() && !y.isBaby() && y.nestPos == null && y.getCompanion() == null
+                        && !y.pregnant && y.getYukkuriType() != this.getYukkuriType())) {
+            double distance = this.distanceToSqr(other);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = other;
+            }
+        }
+        if (best != null) {
+            this.companionId = best.getUUID();
+            best.companionId = this.getUUID();
+        }
+    }
+
+    // Moves into its mate's nest once the mate has one (and nobody else lives there)
+    private boolean joinCompanionNest() {
+        YukkuriEntity companion = this.getCompanion();
+        if (companion == null || companion.nestPos == null || this.isAbandoned(companion.nestPos)
+                || getNestOccupants(this.level(), companion.nestPos).size() != 1) {
+            return false;
+        }
+        this.setNestPos(companion.nestPos);
+        return true;
+    }
+
+    @Override
+    public void die(DamageSource source) {
+        YukkuriEntity companion = this.getCompanion();
+        if (companion != null) {
+            companion.companionId = null; // widowed: free to pair up again
+        }
+        super.die(source);
+    }
+
     // Gives an adult without a nest one, if it can find one without building:
     //  1. join a nest where a Yukkuri of a different type lives alone (this forms a pair), or
     //  2. adopt a roofed nest block or carpet nearby that nobody has claimed and isn't next to another nest.
@@ -1508,6 +1689,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
         if (this.isBaby()) {
             return false;
+        }
+        if (this.joinCompanionNest()) {
+            return true;
         }
         Level level = this.level();
 
@@ -1611,6 +1795,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.husband = !this.wife && household.stream().anyMatch(other -> other != this && other.wife);
         if (this.nestPos == null) {
             if (!this.isBaby()) {
+                this.findCompanion();
                 this.trySettle();
             }
             return;
