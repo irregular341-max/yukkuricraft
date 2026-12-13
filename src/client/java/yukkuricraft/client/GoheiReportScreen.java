@@ -159,7 +159,7 @@ public class GoheiReportScreen extends Screen {
 
     // Problems (yellow, red) are marked with "!" as well as colour; the label stays gold otherwise
     private static Component styled(GoheiReport.Line line) {
-        int level = Math.max(0, Math.min(LEVEL_COLORS.length - 1, line.level()));
+        int level = Math.clamp(line.level(), 0, LEVEL_COLORS.length - 1);
         boolean problem = level == GoheiReport.WARN || level == GoheiReport.BAD;
         int labelColor = problem ? LEVEL_COLORS[level] : LABEL_COLOR;
         MutableComponent text = Component.empty();
@@ -247,7 +247,7 @@ public class GoheiReportScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        scroll = Math.max(0, Math.min(Math.max(0, contentHeight - textHeight), scroll - scrollY * LINE_HEIGHT * 2));
+        scroll = Math.clamp(scroll - scrollY * LINE_HEIGHT * 2, 0.0, Math.max(0, contentHeight - textHeight));
         return true;
     }
 

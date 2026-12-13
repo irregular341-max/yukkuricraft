@@ -32,6 +32,7 @@ public record GoheiActionPayload(int action, int entityId) implements CustomPack
     }
 
     // Only while the player holds a gohei and the Yukkuri is close enough to have been clicked
+    @SuppressWarnings("resource") // ServerLevel needs no closing
     private void handle(ServerPlayer player) {
         Entity entity = player.serverLevel().getEntity(entityId);
         if (!(entity instanceof YukkuriEntity yukkuri) || GoheiItem.modeOf(player) == null
@@ -49,6 +50,7 @@ public record GoheiActionPayload(int action, int entityId) implements CustomPack
     }
 
     @Override
+    @SuppressWarnings("NullableProblems") // vanilla annotates its overrides
     public Type<? extends CustomPacketPayload> type() {
         return TYPE;
     }

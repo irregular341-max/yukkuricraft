@@ -846,7 +846,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 .level(hungerLevel(this.hunger)).compact();
         if (this.isBaby()) {
             // Shown against the best pace for its stage, so a full baby reads 100%
-            int pace = (int) Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100);
+            int pace = Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100);
             b.add("Growing at", pace + "% pace").bar(pace).level(pace < 50 ? GoheiReport.WARN : GoheiReport.NORMAL)
                     .compact();
         }

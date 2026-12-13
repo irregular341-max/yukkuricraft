@@ -77,7 +77,7 @@ public class BuildNestGoal extends Goal {
         }
         cooldown = 100 + mob.getRandom().nextInt(100);
 
-        if (mob.isBaby() || mob.hasNest() || mob.shouldStayHome()) {
+        if (mob.isBaby() || mob.hasNest() || mob.shouldStayHome() || mob.waitsForCompanionToBuild()) {
             return false;
         }
         // Joining a pair, or adopting a nest that rates at least as well as a burrow it could dig, beats building
@@ -99,7 +99,7 @@ public class BuildNestGoal extends Goal {
     @Override
     public boolean canContinueToUse() {
         return !done && plan != null && totalTicks < TIME_LIMIT && mob.canGrief()
-                && !mob.hasNest() && !mob.shouldStayHome();
+                && !mob.hasNest() && !mob.shouldStayHome() && !mob.companionHasNest();
     }
 
     // Once it has started digging it finishes the burrow: being hungry from the work must not send it off to eat

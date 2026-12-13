@@ -23,6 +23,7 @@ public record GoheiReportPayload(GoheiReport report) implements CustomPacketPayl
     }
 
     @Override
+    @SuppressWarnings("NullableProblems") // vanilla annotates its overrides
     public Type<? extends CustomPacketPayload> type() {
         return TYPE;
     }

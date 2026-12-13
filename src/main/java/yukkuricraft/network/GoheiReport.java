@@ -49,6 +49,7 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
         return new Builder(title, entityId);
     }
 
+    @SuppressWarnings("UnusedReturnValue") // the chained calls are optional
     public static final class Builder {
         private final String title;
         private final int entityId;
@@ -92,6 +93,7 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
         }
     }
 
+    @SuppressWarnings("UnusedReturnValue") // the chained calls are optional
     public static final class Entry {
         private final String label;
         private final String value;
@@ -128,7 +130,7 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
         }
 
         public Entry bar(int percent) {
-            this.bar = Math.max(0, Math.min(100, percent));
+            this.bar = Math.clamp(percent, 0, 100);
             return this;
         }
 

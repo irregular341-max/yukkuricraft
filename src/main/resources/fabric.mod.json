@@ -18,7 +18,7 @@
 	"environment": "*",
 	"entrypoints": {
 		"main": [ "yukkuricraft.Yukkuricraft" ],
-		"client": [ "yukkuricraft.YukkuricraftClient" ]
+		"client": [ "yukkuricraft.client.YukkuricraftClient" ]
 	},
 	"mixins": [
 		"yukkuricraft.mixins.json",
