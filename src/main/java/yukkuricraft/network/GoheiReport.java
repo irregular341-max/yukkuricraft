@@ -15,7 +15,7 @@ import java.util.Optional;
 //  - bar: 0-100 draws a bar under the line, -1 for none
 //  - compact: part of the short summary
 // entityId is the Yukkuri the report is about, or -1 for a nest.
-public record GoheiReport(String title, int entityId, List<Tab> tabs) {
+public record GoheiReport(String title, int entityId, List<Tab> tabs, List<Button> buttons, String theme) {
     public static final int NORMAL = 0;
     public static final int WARN = 1;
     public static final int BAD = 2;
@@ -39,27 +39,42 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
                 Tab::new);
     }
 
+    // A button the window shows under the report (see GoheiButtons): pressing it sends the id back to the server
+    public record Button(String id, String label, String tooltip) {
+        static final StreamCodec<ByteBuf, Button> CODEC = StreamCodec.composite(
+                ByteBufCodecs.STRING_UTF8, Button::id,
+                ByteBufCodecs.STRING_UTF8, Button::label,
+                ByteBufCodecs.STRING_UTF8, Button::tooltip,
+                Button::new);
+    }
+
     public static final StreamCodec<ByteBuf, GoheiReport> CODEC = StreamCodec.composite(
             ByteBufCodecs.STRING_UTF8, GoheiReport::title,
             ByteBufCodecs.VAR_INT, GoheiReport::entityId,
             Tab.CODEC.apply(ByteBufCodecs.list()), GoheiReport::tabs,
+            Button.CODEC.apply(ByteBufCodecs.list()), GoheiReport::buttons,
+            ByteBufCodecs.STRING_UTF8, GoheiReport::theme,
             GoheiReport::new);
 
-    public static Builder builder(String title, int entityId) {
-        return new Builder(title, entityId);
+    // theme: the id of the GoheiTheme the window is drawn in (the gohei's own setting)
+    public static Builder builder(String title, int entityId, String theme) {
+        return new Builder(title, entityId, theme);
     }
 
     @SuppressWarnings("UnusedReturnValue") // the chained calls are optional
     public static final class Builder {
         private final String title;
         private final int entityId;
+        private final String theme;
+        private final List<Button> buttons = new ArrayList<>();
         private final List<String> names = new ArrayList<>();
         private final List<List<Entry>> groups = new ArrayList<>();
         private List<Entry> current;
 
-        private Builder(String title, int entityId) {
+        private Builder(String title, int entityId, String theme) {
             this.title = title;
             this.entityId = entityId;
+            this.theme = theme;
         }
 
         // Starts a tab: the lines added next go in it
@@ -73,6 +88,11 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
             current = new ArrayList<>();
             names.add(name);
             groups.add(current);
+            return this;
+        }
+
+        public Builder button(String id, String label, String tooltip) {
+            buttons.add(new Button(id, label, tooltip));
             return this;
         }
 
@@ -95,7 +115,7 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
                     tabs.add(new Tab(names.get(i), groups.get(i).stream().map(Entry::toLine).toList()));
                 }
             }
-            return new GoheiReport(title, entityId, tabs);
+            return new GoheiReport(title, entityId, tabs, buttons, theme);
         }
     }
 

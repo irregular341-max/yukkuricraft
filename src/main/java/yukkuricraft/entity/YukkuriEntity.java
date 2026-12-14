@@ -90,6 +90,7 @@ import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
+import yukkuricraft.item.GoheiItem;
 import yukkuricraft.network.GoheiReport;
 import yukkuricraft.network.GoheiReport.Entry;
 import yukkuricraft.network.GoheiReportPayload;
@@ -107,7 +108,6 @@ import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
 import yukkuricraft.ModSounds;
-import yukkuricraft.item.GoheiItem;
 import yukkuricraft.item.ModItems;
 import yukkuricraft.item.TraceMode;
 
@@ -871,8 +871,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // shows the lines marked compact, and anything that is a warning or a problem.
     private GoheiReport buildReport(Player player) {
         GoheiReport.Builder b = GoheiReport.builder(capitalize(this.getYukkuriType().getName()) + " "
-                + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId());
+                + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId(), GoheiItem.themeOf(player).id());
         GoheiSections.build(this, b, player);
+        for (GoheiButtons.Button button : GoheiButtons.visibleFor(this)) {
+            b.button(button.id(), button.label(), button.tooltip());
+        }
         return b.build();
     }
 
@@ -1043,7 +1046,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // The report for a nest (sneak + right-click it with the gohei): who lives there, and why its easy place
     // scores what it does
     public static GoheiReport nestReport(ServerLevel level, BlockPos nest, Player viewer) {
-        GoheiReport.Builder b = GoheiReport.builder("Nest at " + nest.getX() + " " + nest.getY() + " " + nest.getZ(), -1);
+        GoheiReport.Builder b = GoheiReport.builder("Nest at " + nest.getX() + " " + nest.getY() + " " + nest.getZ(), -1,
+                GoheiItem.themeOf(viewer).id());
         GoheiSections.buildNest(level, nest, b, viewer);
         return b.build();
     }

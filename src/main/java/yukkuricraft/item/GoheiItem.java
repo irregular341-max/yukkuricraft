@@ -21,24 +21,28 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import yukkuricraft.block.ModBlocks;
+import yukkuricraft.entity.GoheiButtons;
 import yukkuricraft.entity.NestContainer;
 import yukkuricraft.entity.NestStash;
 import yukkuricraft.entity.YukkuriEntity;
 import yukkuricraft.network.GoheiReportPayload;
 
 
-// A shrine wand.
-//  - Right-click a Yukkuri: open a window of what it knows (nest, hunger, pregnancy, breeding...) and turn on or off a trail
-//    of particles showing its paths while you hold the gohei. See YukkuriEntity.inspect. Sneak + right-click a
+// A shrine wand. What each click does is a rule registered with GoheiInteractions (the built-in rules are
+// registerInteractions below), so a feature can claim a click without editing this class. Built in:
+//  - Right-click a Yukkuri: open a window of what it knows (nest, hunger, pregnancy, breeding...) and turn on or off a
+//    trail of particles showing its paths while you hold the gohei. See YukkuriEntity.inspect. Sneak + right-click a
 //    Yukkuri: just the particles, no window.
 //  - Left-click a Yukkuri: it forgets everything it has learned about the world (and isn't hurt).
 //  - Right-click a nest (the nest block, or a carpet a Yukkuri lives on): open it like a chest (nine slots) to see
-//    and change its food stash. Sneak + right-click instead explains how good its easy place is, face by face.
+//    and change its food stash. Sneak + right-click instead opens the nest's report.
 //  - Right-click any other block: scan for nests within about 32 blocks (see NestScan).
 //  - Sneak + right-click in the air: change what the path particles show (see TraceMode).
+// The window's buttons are GoheiButtons.
 @SuppressWarnings({"resource", "NullableProblems"}) // Level needs no closing; vanilla annotates its overrides
 public class GoheiItem extends Item {
     private static final String MODE_KEY = "TraceMode";
+    private static final String THEME_KEY = "GoheiTheme";
 
     public GoheiItem(Properties properties) {
         super(properties);
@@ -48,15 +52,91 @@ public class GoheiItem extends Item {
     public static void registerEvents() {
         NestScan.register();
         YukkuriEntity.registerGoheiSections();
+        registerButtons();
+        registerInteractions();
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
-            if (player.isSpectator() || !player.getItemInHand(hand).is(ModItems.GOHEI)
-                    || !(entity instanceof YukkuriEntity yukkuri)) {
+            ItemStack stack = player.getItemInHand(hand);
+            if (player.isSpectator() || !stack.is(ModItems.GOHEI)) {
                 return InteractionResult.PASS;
             }
-            if (!world.isClientSide()) {
-                yukkuri.forgetMemory(player);
+            if (world.isClientSide()) {
+                // the server decides; on this side a Yukkuri is never attacked with a gohei
+                return entity instanceof YukkuriEntity ? InteractionResult.SUCCESS : InteractionResult.PASS;
             }
-            return InteractionResult.SUCCESS; // not an attack
+            boolean handled = player instanceof ServerPlayer serverPlayer && GoheiInteractions.dispatch(
+                    new GoheiInteractions.Click(GoheiInteractions.Kind.ATTACK_ENTITY, serverPlayer, stack,
+                            player.isShiftKeyDown(), entity, null));
+            return handled ? InteractionResult.SUCCESS : InteractionResult.PASS; // success: not an attack
+        });
+    }
+
+    private static void registerButtons() {
+        GoheiButtons.register("paths", "Paths", "Show or hide its paths while you hold the gohei", 100,
+                (player, yukkuri) -> yukkuri.togglePaths(player));
+        GoheiButtons.register("mode", "Mode", "Change what the path particles show", 200,
+                (player, yukkuri) -> cycleMode(player));
+        GoheiButtons.register("theme", "Theme", "Change the window's colours (Marisa, Reimu...)", 900,
+                (player, yukkuri) -> cycleTheme(player));
+    }
+
+    private static void registerInteractions() {
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_ON_ENTITY, 100, click -> {
+            if (!(click.entity() instanceof YukkuriEntity yukkuri)) {
+                return false;
+            }
+            if (click.sneaking()) {
+                yukkuri.togglePaths(click.player()); // just the particles, no window
+            } else {
+                yukkuri.inspect(click.player());
+            }
+            return true;
+        });
+        GoheiInteractions.register(GoheiInteractions.Kind.ATTACK_ENTITY, 100, click -> {
+            if (!(click.entity() instanceof YukkuriEntity yukkuri)) {
+                return false;
+            }
+            yukkuri.forgetMemory(click.player());
+            return true;
+        });
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_IN_AIR, 100, click -> {
+            if (!click.sneaking()) {
+                return false;
+            }
+            cycleMode(click.player(), click.stack());
+            return true;
+        });
+        // A nest block, or a carpet a Yukkuri lives on: its report (sneaking), or its stash like a chest
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_ON_BLOCK, 100, click -> {
+            ServerLevel level = click.player().serverLevel();
+            BlockPos pos = click.pos();
+            if (pos == null || !click.sneaking() || !YukkuriEntity.isNestBlock(level.getBlockState(pos))) {
+                return false;
+            }
+            GoheiReportPayload.send(click.player(), YukkuriEntity.nestReport(level, pos, click.player()));
+            return true;
+        });
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_ON_BLOCK, 200, click -> {
+            ServerLevel level = click.player().serverLevel();
+            BlockPos pos = click.pos();
+            if (pos == null || !YukkuriEntity.isNestBlock(level.getBlockState(pos))) {
+                return false;
+            }
+            boolean isNest = level.getBlockState(pos).is(ModBlocks.YUKKURI_NEST)
+                    || !YukkuriEntity.getNestOccupants(level, pos).isEmpty()
+                    || NestStash.get(level).hasAny(pos);
+            if (!isNest) {
+                click.player().displayClientMessage(Component.literal("No Yukkuri lives here."), true);
+            } else {
+                click.player().openMenu(new SimpleMenuProvider(
+                        (id, inventory, who) -> new ChestMenu(MenuType.GENERIC_9x1, id, inventory, new NestContainer(level, pos), 1),
+                        Component.translatable("container.yukkuricraft.nest")));
+            }
+            return true;
+        });
+        // Anything else: scan for nests nearby (last, so every other rule gets the click first)
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_ON_BLOCK, 900, click -> {
+            NestScan.start(click.player(), click.player().serverLevel());
+            return true;
         });
     }
 
@@ -75,6 +155,26 @@ public class GoheiItem extends Item {
         return player.getOffhandItem().is(ModItems.GOHEI) ? modeOf(player.getOffhandItem()) : null;
     }
 
+    // The colours this player's gohei window uses (Marisa if they aren't holding one)
+    public static GoheiTheme themeOf(Player player) {
+        ItemStack stack = player.getMainHandItem().is(ModItems.GOHEI) ? player.getMainHandItem()
+                : player.getOffhandItem().is(ModItems.GOHEI) ? player.getOffhandItem() : null;
+        return stack == null ? GoheiTheme.MARISA : GoheiTheme.byId(stack.getOrDefault(DataComponents.CUSTOM_DATA,
+                CustomData.EMPTY).copyTag().getString(THEME_KEY));
+    }
+
+    // The window's Theme button: the next colour scheme, kept on the gohei
+    public static void cycleTheme(Player player) {
+        ItemStack stack = player.getMainHandItem().is(ModItems.GOHEI) ? player.getMainHandItem()
+                : player.getOffhandItem();
+        if (!stack.is(ModItems.GOHEI)) {
+            return;
+        }
+        GoheiTheme next = themeOf(player).next();
+        CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> tag.putString(THEME_KEY, next.id()));
+        player.displayClientMessage(Component.literal("Gohei window: " + next.displayName()), true);
+    }
+
     // Changes what the path particles show (from sneak + right-click in the air, or the window's Mode button)
     public static void cycleMode(Player player, ItemStack stack) {
         TraceMode next = modeOf(stack).next();
@@ -89,60 +189,34 @@ public class GoheiItem extends Item {
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
-        if (!player.isShiftKeyDown()) {
-            return InteractionResultHolder.pass(stack);
+        if (level.isClientSide()) {
+            return player.isShiftKeyDown() ? InteractionResultHolder.success(stack) : InteractionResultHolder.pass(stack);
         }
-        if (!level.isClientSide()) {
-            cycleMode(player, stack);
-        }
-        return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
+        boolean handled = player instanceof ServerPlayer serverPlayer && GoheiInteractions.dispatch(
+                new GoheiInteractions.Click(GoheiInteractions.Kind.USE_IN_AIR, serverPlayer, stack,
+                        player.isShiftKeyDown(), null, null));
+        return handled ? InteractionResultHolder.sidedSuccess(stack, false) : InteractionResultHolder.pass(stack);
     }
 
     @Override
     public InteractionResult interactLivingEntity(ItemStack stack, Player player, LivingEntity target,
                                                   InteractionHand hand) {
-        if (!(target instanceof YukkuriEntity yukkuri)) {
-            return InteractionResult.PASS;
+        if (player.level().isClientSide()) {
+            return target instanceof YukkuriEntity ? InteractionResult.sidedSuccess(true) : InteractionResult.PASS;
         }
-        if (!player.level().isClientSide()) {
-            if (player.isShiftKeyDown()) {
-                yukkuri.togglePaths(player); // just the particles, no window
-            } else {
-                yukkuri.inspect(player);
-            }
-        }
-        return InteractionResult.sidedSuccess(player.level().isClientSide());
+        boolean handled = player instanceof ServerPlayer serverPlayer && GoheiInteractions.dispatch(
+                new GoheiInteractions.Click(GoheiInteractions.Kind.USE_ON_ENTITY, serverPlayer, stack,
+                        player.isShiftKeyDown(), target, null));
+        return handled ? InteractionResult.sidedSuccess(false) : InteractionResult.PASS;
     }
 
     @Override
     public InteractionResult useOn(UseOnContext context) {
-        Level level = context.getLevel();
-        BlockPos pos = context.getClickedPos();
-        if (!(level instanceof ServerLevel serverLevel) || !(context.getPlayer() instanceof ServerPlayer player)) {
-            return InteractionResult.sidedSuccess(level.isClientSide());
+        if (context.getLevel().isClientSide() || !(context.getPlayer() instanceof ServerPlayer player)) {
+            return InteractionResult.sidedSuccess(context.getLevel().isClientSide());
         }
-
-        if (!YukkuriEntity.isNestBlock(level.getBlockState(pos))) {
-            NestScan.start(player, serverLevel);
-        } else if (player.isShiftKeyDown()) {
-            explainNest(player, serverLevel, pos);
-        } else {
-            boolean isNest = level.getBlockState(pos).is(ModBlocks.YUKKURI_NEST)
-                    || !YukkuriEntity.getNestOccupants(level, pos).isEmpty()
-                    || NestStash.get(serverLevel).hasAny(pos);
-            if (!isNest) {
-                player.displayClientMessage(Component.literal("No Yukkuri lives here."), true);
-            } else {
-                player.openMenu(new SimpleMenuProvider(
-                        (id, inventory, who) -> new ChestMenu(MenuType.GENERIC_9x1, id, inventory, new NestContainer(serverLevel, pos), 1),
-                        Component.translatable("container.yukkuricraft.nest")));
-            }
-        }
+        GoheiInteractions.dispatch(new GoheiInteractions.Click(GoheiInteractions.Kind.USE_ON_BLOCK, player,
+                context.getItemInHand(), player.isShiftKeyDown(), null, context.getClickedPos()));
         return InteractionResult.sidedSuccess(false);
-    }
-
-    // Who lives here, and why its easy place scores what it does
-    private static void explainNest(ServerPlayer player, ServerLevel level, BlockPos pos) {
-        GoheiReportPayload.send(player, YukkuriEntity.nestReport(level, pos, player));
     }
 }

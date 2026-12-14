@@ -3,6 +3,7 @@ package yukkuricraft.client;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.CommonComponents;
@@ -11,6 +12,7 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import yukkuricraft.network.GoheiActionPayload;
+import yukkuricraft.item.GoheiTheme;
 import yukkuricraft.network.GoheiReport;
 
 import java.util.ArrayList;
@@ -18,7 +20,8 @@ import java.util.List;
 
 // The window the gohei opens. By default a compact summary (the key lines, plus anything that is a warning or a
 // problem); the Full button shows every line, in tabs. Lines that are about a place have a [Locate] link, bars show
-// hunger and stash, and the buttons below follow the Yukkuri, show its paths or change what the paths show.
+// hunger and stash, and the buttons below follow the Yukkuri and run whatever buttons features have registered
+// (see GoheiButtons).
 public class GoheiReportScreen extends Screen {
     private static final int PANEL_WIDTH = 330;
     private static final int PADDING = 8;
@@ -27,11 +30,12 @@ public class GoheiReportScreen extends Screen {
     private static final int BAR_WIDTH = 120;
     private static final int BAR_HEIGHT = 5;
     private static final int TAB_HEIGHT = 16;
-    private static final int FOOTER = 32;
-    private static final int PANEL_COLOR = 0xD0101018;
-    private static final int BORDER_COLOR = 0xFFB08040;
-    private static final int LABEL_COLOR = 0xFFFFAA00;
-    private static final int[] LEVEL_COLORS = {0xFFFFFFFF, 0xFFFFFF55, 0xFFFF5555, 0xFF55FF55}; // normal, warn, bad, good
+    private static final String THEME_BUTTON = "theme"; // the server's button (see GoheiItem) shown as a swatch
+    private static final int SWATCH = 12;
+    private static final int BUTTON_HEIGHT = 20;
+    private static final int BUTTON_GAP = 4;
+    private static final int MIN_BUTTON_WIDTH = 56;
+    private static final int MAX_BUTTON_WIDTH = 72;
 
     // Kept between windows (they are reopened when a button changes something), so the choice sticks
     private static boolean compactView = true;
@@ -44,6 +48,8 @@ public class GoheiReportScreen extends Screen {
     }
 
     private final GoheiReport report;
+    private final GoheiStyle style;
+    private Button themeButton;
     private final List<Row> rows = new ArrayList<>();
     private final List<Box> locateBoxes = new ArrayList<>();
     private int panelX;
@@ -58,6 +64,7 @@ public class GoheiReportScreen extends Screen {
     public GoheiReportScreen(GoheiReport report) {
         super(Component.literal(report.title()));
         this.report = report;
+        this.style = GoheiStyle.of(GoheiTheme.byId(report.theme()));
     }
 
     private boolean showsTabs() {
@@ -67,7 +74,11 @@ public class GoheiReportScreen extends Screen {
     @Override
     protected void init() {
         panelWidth = Math.min(PANEL_WIDTH, width - 20);
-        panelHeight = Math.max(80, height - FOOTER - 20);
+        List<Button> buttons = makeButtons();
+        int perRow = Math.max(1, (panelWidth + BUTTON_GAP) / (MIN_BUTTON_WIDTH + BUTTON_GAP));
+        int rowCount = (buttons.size() + perRow - 1) / perRow;
+        int footer = rowCount * (BUTTON_HEIGHT + BUTTON_GAP) + 8;
+        panelHeight = Math.max(80, height - footer - 20);
         panelX = (width - panelWidth) / 2;
         panelY = 10;
         textTop = panelY + PADDING + LINE_HEIGHT + 6;
@@ -91,44 +102,84 @@ public class GoheiReportScreen extends Screen {
         }
         textHeight = panelY + panelHeight - PADDING - textTop;
         buildRows();
-        addButtons();
+        placeButtons(buttons, perRow);
+        addThemeSwatch();
     }
 
-    private void addButtons() {
+    // Follow (it only changes this player's view), then the server's buttons (see GoheiButtons), then Full/Compact
+    // and Done
+    private List<Button> makeButtons() {
         List<Button> buttons = new ArrayList<>();
         if (report.entityId() >= 0) {
             buttons.add(Button.builder(Component.literal("Follow"), button -> {
                 onClose();
                 ClientFollow.start(report.entityId());
-            }).tooltip(net.minecraft.client.gui.components.Tooltip.create(
-                    Component.literal("See through its eyes. Sneak to stop."))).build());
-            buttons.add(Button.builder(Component.literal("Paths"), button -> ClientPlayNetworking.send(
-                    new GoheiActionPayload(GoheiActionPayload.TOGGLE_PATHS, report.entityId()))).tooltip(
-                    net.minecraft.client.gui.components.Tooltip.create(
-                            Component.literal("Show or hide its paths while you hold the gohei"))).build());
-            buttons.add(Button.builder(Component.literal("Mode"), button -> ClientPlayNetworking.send(
-                    new GoheiActionPayload(GoheiActionPayload.CYCLE_MODE, report.entityId()))).tooltip(
-                    net.minecraft.client.gui.components.Tooltip.create(
-                            Component.literal("Change what the path particles show"))).build());
+            }).tooltip(Tooltip.create(Component.literal("See through its eyes. Sneak to stop."))).build());
+            for (GoheiReport.Button server : report.buttons()) {
+                if (server.id().equals(THEME_BUTTON)) {
+                    continue; // a small swatch in the corner of the panel instead
+                }
+                buttons.add(Button.builder(Component.literal(server.label()), button -> ClientPlayNetworking.send(
+                                new GoheiActionPayload(server.id(), report.entityId())))
+                        .tooltip(Tooltip.create(Component.literal(server.tooltip()))).build());
+            }
         }
         buttons.add(Button.builder(Component.literal(compactView ? "Full" : "Compact"), button -> {
             compactView = !compactView;
             scroll = 0;
             rebuildWidgets();
-        }).tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(compactView
+        }).tooltip(Tooltip.create(Component.literal(compactView
                 ? "Show everything, in tabs" : "Show just the summary"))).build());
         buttons.add(Button.builder(CommonComponents.GUI_DONE, button -> onClose()).build());
+        return buttons;
+    }
 
-        int gap = 4;
-        int buttonWidth = Math.min(64, (panelWidth - gap * (buttons.size() - 1)) / buttons.size());
-        int total = buttonWidth * buttons.size() + gap * (buttons.size() - 1);
-        int x = width / 2 - total / 2;
-        for (Button button : buttons) {
-            button.setX(x);
-            button.setY(panelY + panelHeight + 6);
-            button.setWidth(buttonWidth);
-            addRenderableWidget(button);
-            x += buttonWidth + gap;
+    // A small square in the panel's top corner: it shows the colours the next theme would have, and a click switches
+    private void addThemeSwatch() {
+        themeButton = null;
+        if (report.entityId() < 0 || report.buttons().stream().noneMatch(b -> b.id().equals(THEME_BUTTON))) {
+            return;
+        }
+        GoheiTheme next = GoheiTheme.byId(report.theme()).next();
+        themeButton = Button.builder(Component.empty(), button -> ClientPlayNetworking.send(
+                        new GoheiActionPayload(THEME_BUTTON, report.entityId())))
+                .bounds(panelX + panelWidth - SWATCH - 4, panelY + 4, SWATCH, SWATCH)
+                .tooltip(Tooltip.create(Component.literal("Window colours: " + GoheiTheme.byId(report.theme())
+                        .displayName() + ". Click for " + next.displayName() + ".")))
+                .build();
+        addRenderableWidget(themeButton);
+    }
+
+    // The next theme's colours drawn over the little button: its panel, with a stripe of its border
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.render(graphics, mouseX, mouseY, partialTick);
+        if (themeButton != null) {
+            GoheiStyle next = GoheiStyle.of(GoheiTheme.byId(report.theme()).next());
+            int x = themeButton.getX() + 2;
+            int y = themeButton.getY() + 2;
+            graphics.fill(x, y, x + SWATCH - 4, y + SWATCH - 4, next.panel());
+            graphics.fill(x, y, x + SWATCH - 4, y + 2, next.border());
+            graphics.fill(x, y + SWATCH - 6, x + SWATCH - 4, y + SWATCH - 4, next.border());
+        }
+    }
+
+    // Rows of buttons under the panel, each row centred
+    private void placeButtons(List<Button> buttons, int perRow) {
+        int columns = Math.min(buttons.size(), perRow);
+        int buttonWidth = Math.min(MAX_BUTTON_WIDTH, (panelWidth - BUTTON_GAP * (columns - 1)) / columns);
+        for (int start = 0; start < buttons.size(); start += perRow) {
+            int inRow = Math.min(perRow, buttons.size() - start);
+            int x = width / 2 - (buttonWidth * inRow + BUTTON_GAP * (inRow - 1)) / 2;
+            int y = panelY + panelHeight + 6 + (start / perRow) * (BUTTON_HEIGHT + BUTTON_GAP);
+            for (int i = start; i < start + inRow; i++) {
+                Button button = buttons.get(i);
+                button.setX(x);
+                button.setY(y);
+                button.setWidth(buttonWidth);
+                addRenderableWidget(button);
+                x += buttonWidth + BUTTON_GAP;
+            }
         }
     }
 
@@ -154,34 +205,35 @@ public class GoheiReportScreen extends Screen {
             rows.add(new Row(line, text, height));
         }
         contentHeight = rows.stream().mapToInt(Row::height).sum();
-        scroll = Math.min(scroll, Math.max(0, contentHeight - textHeight));
+        scroll = Math.clamp(scroll, 0.0, Math.max(0, contentHeight - textHeight));
     }
 
     // Problems (yellow, red) are marked with "!" as well as colour; the label stays gold otherwise
-    private static Component styled(GoheiReport.Line line) {
-        int level = Math.clamp(line.level(), 0, LEVEL_COLORS.length - 1);
+    private Component styled(GoheiReport.Line line) {
+        int level = Math.clamp(line.level(), 0, 3);
         boolean problem = level == GoheiReport.WARN || level == GoheiReport.BAD;
-        int labelColor = problem ? LEVEL_COLORS[level] : LABEL_COLOR;
+        int labelColor = problem ? style.levelColor(level) : style.label();
         MutableComponent text = Component.empty();
         String label = (problem ? "! " : "") + (line.label().isEmpty() ? "" : line.label() + ": ");
         if (!label.isEmpty()) {
             text.append(Component.literal(label).withStyle(Style.EMPTY.withColor(labelColor)));
         }
-        return text.append(Component.literal(line.value()).withStyle(Style.EMPTY.withColor(LEVEL_COLORS[level])));
+        return text.append(Component.literal(line.value()).withStyle(Style.EMPTY.withColor(style.levelColor(level))));
     }
 
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.fill(panelX - 1, panelY - 1, panelX + panelWidth + 1, panelY + panelHeight + 1, BORDER_COLOR);
-        graphics.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, PANEL_COLOR);
-        graphics.drawCenteredString(font, title, width / 2, panelY + PADDING, 0xFFFFD27F);
+        graphics.fill(panelX - 1, panelY - 1, panelX + panelWidth + 1, panelY + panelHeight + 1, style.border());
+        graphics.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, style.panel());
+        graphics.drawString(font, title.getVisualOrderText(), width / 2 - font.width(title) / 2, panelY + PADDING,
+                style.title(), style.shadow());
         graphics.fill(panelX + PADDING, panelY + PADDING + LINE_HEIGHT + 2, panelX + panelWidth - PADDING,
-                panelY + PADDING + LINE_HEIGHT + 3, BORDER_COLOR);
+                panelY + PADDING + LINE_HEIGHT + 3, style.border());
 
         locateBoxes.clear();
         if (rows.isEmpty()) {
-            graphics.drawString(font, "Nothing to report.", panelX + PADDING, textTop, 0xFFAAAAAA);
+            graphics.drawString(font, "Nothing to report.", panelX + PADDING, textTop, style.dim(), style.shadow());
         }
         graphics.enableScissor(panelX, textTop, panelX + panelWidth, textTop + textHeight);
         int y = textTop - (int) scroll;
@@ -189,7 +241,7 @@ public class GoheiReportScreen extends Screen {
         for (Row row : rows) {
             int lineY = y;
             for (FormattedCharSequence part : row.text()) {
-                graphics.drawString(font, part, panelX + PADDING, lineY, 0xFFFFFFFF);
+                graphics.drawString(font, part, panelX + PADDING, lineY, style.text(), style.shadow());
                 lineY += LINE_HEIGHT;
             }
             if (row.line().pos().isPresent()) {
@@ -198,13 +250,13 @@ public class GoheiReportScreen extends Screen {
                         row.line().label().isEmpty() ? "Marked place" : row.line().label());
                 boolean hover = mouseX >= box.left && mouseX < box.right && mouseY >= Math.max(box.top, textTop)
                         && mouseY < Math.min(box.bottom, textTop + textHeight);
-                graphics.drawString(font, "[Locate]", left, y, hover ? 0xFFFFFF55 : 0xFF55FFFF);
+                graphics.drawString(font, "[Locate]", left, y, hover ? style.locateHover() : style.locate(), style.shadow());
                 locateBoxes.add(box);
             }
             if (row.line().bar() >= 0) {
                 int barTop = y + row.text().size() * LINE_HEIGHT + 1;
                 int filled = BAR_WIDTH * row.line().bar() / 100;
-                graphics.fill(panelX + PADDING, barTop, panelX + PADDING + BAR_WIDTH, barTop + BAR_HEIGHT, 0xFF303030);
+                graphics.fill(panelX + PADDING, barTop, panelX + PADDING + BAR_WIDTH, barTop + BAR_HEIGHT, style.barBack());
                 graphics.fill(panelX + PADDING, barTop, panelX + PADDING + filled, barTop + BAR_HEIGHT,
                         barColor(row.line()));
             }
@@ -216,19 +268,19 @@ public class GoheiReportScreen extends Screen {
         if (max > 0) {
             int barHeight = Math.max(12, textHeight * textHeight / contentHeight);
             int barY = textTop + (int) ((textHeight - barHeight) * (scroll / max));
-            graphics.fill(panelX + panelWidth - 5, barY, panelX + panelWidth - 3, barY + barHeight, BORDER_COLOR);
+            graphics.fill(panelX + panelWidth - 5, barY, panelX + panelWidth - 3, barY + barHeight, style.scrollBar());
         }
     }
 
     // A full bar is green, a low one red: the line's own colour when it is a warning, else by how full it is
-    private static int barColor(GoheiReport.Line line) {
+    private int barColor(GoheiReport.Line line) {
         if (line.level() == GoheiReport.BAD) {
-            return 0xFFD04040;
+            return style.barLow();
         }
         if (line.level() == GoheiReport.WARN) {
-            return 0xFFD0B040;
+            return style.barMid();
         }
-        return line.bar() < 25 ? 0xFFD04040 : line.bar() < 50 ? 0xFFD0B040 : 0xFF50C050;
+        return line.bar() < 25 ? style.barLow() : line.bar() < 50 ? style.barMid() : style.barFull();
     }
 
     @Override
