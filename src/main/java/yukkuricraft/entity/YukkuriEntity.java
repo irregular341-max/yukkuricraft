@@ -867,14 +867,32 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return hunger <= HUNGER_BAD ? GoheiReport.BAD : hunger <= HUNGER_WARN ? GoheiReport.WARN : GoheiReport.NORMAL;
     }
 
-    // The gohei's report: Status, Family, Nest, Food and Map tabs. The compact view shows the lines marked compact,
-    // and anything that is a warning or a problem.
+    // The gohei's report: what each section (see GoheiSections) has to say about this Yukkuri. The compact view
+    // shows the lines marked compact, and anything that is a warning or a problem.
     private GoheiReport buildReport(Player player) {
-        Level level = this.level();
         GoheiReport.Builder b = GoheiReport.builder(capitalize(this.getYukkuriType().getName()) + " "
                 + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId());
+        GoheiSections.build(this, b, player);
+        return b.build();
+    }
 
-        b.tab("Status");
+    // Registers what the gohei shows of a Yukkuri and of a nest. Called once at startup (see GoheiItem).
+    public static void registerGoheiSections() {
+        GoheiSections.register("Status", 100, YukkuriEntity::addStatusLines);
+        GoheiSections.register("Family", 200, YukkuriEntity::addFamilyLines);
+        GoheiSections.register("Nest", 300, YukkuriEntity::addOwnNestLines);
+        GoheiSections.register("Food", 400, YukkuriEntity::addFoodLines);
+        GoheiSections.register("Map", 500, YukkuriEntity::addMapLines);
+        GoheiSections.registerNest("Nest", 100, (level, nest, b, viewer) -> addNestLines(b, level, nest, viewer));
+        GoheiSections.registerNest("Easy place", 200, (level, nest, b, viewer) -> {
+            for (String line : EasyPlace.find(level, nest).explain(level)) {
+                b.parse(line);
+            }
+        });
+    }
+
+    private void addStatusLines(GoheiReport.Builder b, Player player) {
+        Level level = this.level();
         b.add("Hunger", this.hunger + "/" + MAX_HUNGER).bar(this.hunger * 100 / MAX_HUNGER)
                 .level(hungerLevel(this.hunger)).compact();
         if (this.isBaby()) {
@@ -908,8 +926,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     : GoheiReport.NORMAL).compact();
         }
         b.add("Path display", this.traceTicks > 0 ? "on while you hold the gohei" : "off").good();
+    }
 
-        b.tab("Family");
+    private void addFamilyLines(GoheiReport.Builder b, Player player) {
+        Level level = this.level();
         YukkuriEntity companion = this.getCompanion();
         if (companion != null) {
             b.add("Paired with", "a " + companion.getYukkuriType().getName() + (this.nestPos == null
@@ -939,15 +959,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             b.add("Birth nest", describePos(this.homeNestPos, player) + ", " + describeYoung(level, this.homeNestPos))
                     .at(this.homeNestPos);
         }
+    }
 
-        b.tab("Nest");
+    private void addOwnNestLines(GoheiReport.Builder b, Player player) {
+        Level level = this.level();
         if (this.nestPos != null) {
             addNestLines(b, level, this.nestPos, player);
         } else {
             b.add("Nest", "none (" + this.whyNoNest() + ")").warn().compact();
         }
+    }
 
-        b.tab("Food");
+    private void addFoodLines(GoheiReport.Builder b, Player player) {
+        Level level = this.level();
         b.add("Foraging", this.foragingStatus()).compact();
         long now = level.getGameTime();
         b.add("Remembers", this.foodSites.size() + " Mr. Hunting Ground(s)");
@@ -967,8 +991,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 ground.warn();
             }
         }
+    }
 
-        b.tab("Map");
+    private void addMapLines(GoheiReport.Builder b, Player player) {
+        long now = this.level().getGameTime();
         b.add("Waypoints", this.waypoints.size() + " (" + this.waypoints.countDeadEnds(now, DEAD_END_EXPIRY)
                 + " of them dead ends)");
         b.add("Can't get to", this.explored.blockedCount() + " area(s)");
@@ -979,7 +1005,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!this.route.isEmpty() && this.routeTarget != null) {
             b.add("Following a route to", describePos(this.routeTarget, player)).at(this.routeTarget);
         }
-        return b.build();
     }
 
     // Who lives at a nest and how it is doing: the Nest tab (and the nest report). The first lines are the summary.
@@ -1019,12 +1044,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // scores what it does
     public static GoheiReport nestReport(ServerLevel level, BlockPos nest, Player viewer) {
         GoheiReport.Builder b = GoheiReport.builder("Nest at " + nest.getX() + " " + nest.getY() + " " + nest.getZ(), -1);
-        b.tab("Nest");
-        addNestLines(b, level, nest, viewer);
-        b.tab("Easy place");
-        for (String line : EasyPlace.find(level, nest).explain(level)) {
-            b.parse(line);
-        }
+        GoheiSections.buildNest(level, nest, b, viewer);
         return b.build();
     }
 

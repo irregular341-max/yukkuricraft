@@ -47,6 +47,7 @@ public class GoheiItem extends Item {
     // Called once at startup
     public static void registerEvents() {
         NestScan.register();
+        YukkuriEntity.registerGoheiSections();
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             if (player.isSpectator() || !player.getItemInHand(hand).is(ModItems.GOHEI)
                     || !(entity instanceof YukkuriEntity yukkuri)) {

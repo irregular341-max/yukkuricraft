@@ -63,7 +63,13 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs) {
         }
 
         // Starts a tab: the lines added next go in it
+        // (a tab opened again by a later section keeps what is already in it)
         public Builder tab(String name) {
+            int existing = names.indexOf(name);
+            if (existing >= 0) {
+                current = groups.get(existing);
+                return this;
+            }
             current = new ArrayList<>();
             names.add(name);
             groups.add(current);
