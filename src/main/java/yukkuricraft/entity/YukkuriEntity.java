@@ -129,20 +129,22 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // What changes with each life stage. Speed: vanilla pig = 0.25, cow = 0.2. Health: 2 = 1 heart.
     private enum Stage {
-        NEWBORN("Pakokuri (newborn)", "pakokuri", 0.1, 1.0),
-        BABY("Pkokuri (baby)", "pkokuri", 0.15, 3.0),
-        ADULT("Yukkuri (adult)", "yukkuri", 0.2, 6.0);
+        NEWBORN("Pakokuri (newborn)", "pakokuri", 0.1, 1.0, 1.0),
+        BABY("Pkokuri (baby)", "pkokuri", 0.15, 3.0, 1.0),
+        ADULT("Yukkuri (adult)", "yukkuri", 0.2, 6.0, 3.0);
 
         final String label;
         final String animation; // which animation file the client uses
         final double speed;
         final double health;
+        final double safeFall; // blocks it can fall without being hurt: a baby is hurt by a fall of two blocks
 
-        Stage(String label, String animation, double speed, double health) {
+        Stage(String label, String animation, double speed, double health, double safeFall) {
             this.label = label;
             this.animation = animation;
             this.speed = speed;
             this.health = health;
+            this.safeFall = safeFall;
         }
     }
 
@@ -593,7 +595,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return Mob.createMobAttributes()
                 .add(Attributes.MAX_HEALTH, Stage.ADULT.health)
                 .add(Attributes.MOVEMENT_SPEED, Stage.ADULT.speed)
-                .add(Attributes.FOLLOW_RANGE, PATHFINDING_RANGE);
+                .add(Attributes.FOLLOW_RANGE, PATHFINDING_RANGE)
+                .add(Attributes.SAFE_FALL_DISTANCE, Stage.ADULT.safeFall);
     }
 
     @Override
@@ -765,6 +768,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (!newStage) {
             return;
         }
+        AttributeInstance safeFall = this.getAttribute(Attributes.SAFE_FALL_DISTANCE);
+        if (safeFall != null && safeFall.getBaseValue() != stage.safeFall) {
+            safeFall.setBaseValue(stage.safeFall);
+        }
         AttributeInstance health = this.getAttribute(Attributes.MAX_HEALTH);
         if (health != null && health.getBaseValue() != stage.health) {
             // Keep the same fraction of health, so growing up doesn't look like an injury
@@ -791,7 +798,33 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             protected PathFinder createPathFinder(int maxVisitedNodes) {
                 return super.createPathFinder(Math.max(maxVisitedNodes, (int) (RAIN_PATHFINDING_RANGE * 16.0)));
             }
+
+            // Babies can't jump, so a route that climbs onto a block isn't a route for them: it is as good as no path
+            @Override
+            protected Path createPath(Set<BlockPos> targets, int regionOffset, boolean offsetUpward, int accuracy,
+                                      float followRange) {
+                Path path = super.createPath(targets, regionOffset, offsetUpward, accuracy, followRange);
+                return path != null && YukkuriEntity.this.isBaby() && climbs(path) ? null : path;
+            }
         };
+    }
+
+    // Does the path step up onto a higher block anywhere?
+    private static boolean climbs(Path path) {
+        for (int i = 1; i < path.getNodeCount(); i++) {
+            if (path.getNode(i).y > path.getNode(i - 1).y) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Babies can't jump up onto blocks (they still step up a carpet or slab)
+    @Override
+    public void jumpFromGround() {
+        if (!this.isBaby()) {
+            super.jumpFromGround();
+        }
     }
 
     // ---- The gohei: details and path particles ----
