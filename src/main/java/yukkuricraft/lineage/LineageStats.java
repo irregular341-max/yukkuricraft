@@ -46,6 +46,10 @@ public final class LineageStats {
     public static final LineageStat EASY_FALL_RATE = register("easy_fall_rate", "Easy fall rate",
             0.03f, 0.15f, 0.12f, 0.006f, 3, "slow", "average", "fast");
 
+    // Where its easy settles when nothing is helping or hurting (0 to 100): a gloomy one starts lower
+    public static final LineageStat EASY_BASELINE = register("easy_baseline", "Easy baseline",
+            30.0f, 70.0f, 50.0f, 3.0f, 0, "gloomy", "average", "cheerful");
+
     // Below this much easy (0 to 100) it eats even when it isn't hungry: a low number rarely overeats
     public static final LineageStat OVEREATING_THRESHOLD = register("overeating_threshold", "Overeating threshold",
             5.0f, 60.0f, 30.0f, 3.0f, 0, "restrained", "average", "gluttonous");

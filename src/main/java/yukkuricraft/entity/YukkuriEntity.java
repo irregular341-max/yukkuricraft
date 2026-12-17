@@ -88,21 +88,13 @@ import software.bernie.geckolib.animation.AnimationController;
 import software.bernie.geckolib.animation.RawAnimation;
 import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
+import yukkuricraft.easy.EasyMeter;
+import yukkuricraft.easy.EasyModifiers;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
-import yukkuricraft.gohei.GoheiButtons;
-import yukkuricraft.gohei.GoheiSections;
-import yukkuricraft.gohei.GoheiItem;
 import yukkuricraft.lineage.Lineage;
 import yukkuricraft.lineage.LineageStat;
 import yukkuricraft.lineage.LineageStats;
-import yukkuricraft.map.Abundance;
-import yukkuricraft.map.ExploredMap;
-import yukkuricraft.map.FoodSite;
-import yukkuricraft.map.WaypointMap;
-import yukkuricraft.nest.EasyPlace;
-import yukkuricraft.nest.NestQuality;
-import yukkuricraft.nest.NestStash;
 import yukkuricraft.network.GoheiReport;
 import yukkuricraft.network.GoheiReport.Entry;
 import yukkuricraft.network.GoheiReportPayload;
@@ -119,10 +111,10 @@ import yukkuricraft.entity.ai.RevisitFoodGoal;
 import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
-import yukkuricraft.registry.ModEntities;
-import yukkuricraft.registry.ModSounds;
-import yukkuricraft.registry.ModItems;
-import yukkuricraft.gohei.TraceMode;
+import yukkuricraft.ModSounds;
+import yukkuricraft.item.GoheiItem;
+import yukkuricraft.item.ModItems;
+import yukkuricraft.item.TraceMode;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
@@ -333,6 +325,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final double BREEDING_NEST_RADIUS = 6; // both parents must be this close to the nest
 
     private int hunger = MAX_HUNGER / 2;
+    private final EasyMeter easyMeter = new EasyMeter();
 
     // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
     @Nullable
@@ -433,6 +426,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final EntityDataAccessor<Integer> EYES =
             SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
 
+    // How easy it is taking it (0 to 100) and where that is heading, synced for the gohei and for looks
+    private static final EntityDataAccessor<Integer> EASY =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> EASY_TARGET =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
 
     public YukkuriEntity(EntityType<? extends Animal> type, Level level) {
@@ -483,6 +482,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.putString("EyeSet", this.getEyeSet().getName());
         tag.put("Lineage", this.getLineage().save());
         tag.putInt("Hunger", this.hunger);
+        tag.put("Easy", this.easyMeter.save());
         tag.putBoolean("Hunter", this.bornHunter);
         tag.putBoolean("Wife", this.wife);
         if (this.companionId != null) {
@@ -596,6 +596,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (tag.contains("Hunger")) {
             this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
+        if (tag.contains("Easy")) {
+            this.easyMeter.load(tag.getCompound("Easy")); // an older one without it settles on its first update
+            this.syncEasy();
+        }
     }
 
     // Runs for spawn eggs, /summon and natural spawns
@@ -608,6 +612,87 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.lineage = Lineage.founder(this.getYukkuriType(), level.getRandom());
         this.putOnAccessory();
         return data;
+    }
+
+    // ---- Easy ----
+
+    // How full its stomach is, 0 to 1
+    public float getFullness() {
+        return (float) this.hunger / MAX_HUNGER;
+    }
+
+    // How easy it is taking it, 0 to 100 (the client has it too)
+    public int getEasy() {
+        return this.entityData.get(EASY);
+    }
+
+    // Where its easy is heading
+    public int getEasyTarget() {
+        return this.entityData.get(EASY_TARGET);
+    }
+
+    // Starts a timed modifier on its easy target (see EasyModifiers). Server only.
+    public void addEasyModifier(EasyModifiers.Def modifier) {
+        this.addEasyModifier(modifier, 1.0f);
+    }
+
+    public void addEasyModifier(EasyModifiers.Def modifier, float strength) {
+        this.easyMeter.apply(modifier, strength);
+        this.syncEasy();
+    }
+
+    // A shock: easy changes at once by this much (negative to hurt it), and the lingering modifier, if any, stays
+    // in the target for a while
+    public void shockEasy(float amount, @Nullable EasyModifiers.Def lingering) {
+        this.easyMeter.shock(amount, lingering);
+        this.syncEasy();
+    }
+
+    // Forgets its uneasy memories (what pooping will do). Returns how many.
+    public int clearUneasyMemories() {
+        return this.easyMeter.clearUneasy();
+    }
+
+    private void syncEasy() {
+        this.entityData.set(EASY, Math.round(this.easyMeter.easy()));
+        this.entityData.set(EASY_TARGET, Math.round(this.easyMeter.target()));
+    }
+
+    // Being attacked by something (not starving, not the rain, not a fall) is a shock
+    @Override
+    public boolean hurt(DamageSource source, float amount) {
+        boolean hurt = super.hurt(source, amount);
+        if (hurt && !this.level().isClientSide() && source.getEntity() != null) {
+            this.shockEasy(-15.0f, EasyModifiers.ATTACKED);
+        }
+        return hurt;
+    }
+
+    private static int easyLevel(int easy) {
+        return easy <= 25 ? GoheiReport.BAD : easy <= 40 ? GoheiReport.WARN : easy >= 70 ? GoheiReport.GOOD
+                : GoheiReport.NORMAL;
+    }
+
+    // The Easy tab: how it is doing, where it is heading and what is making it up
+    private void addEasyLines(GoheiReport.Builder b, Player player) {
+        int easy = this.getEasy();
+        int target = this.getEasyTarget();
+        b.add("Easy", easy + "/100").bar(easy).level(easyLevel(easy));
+        b.add("Heading to", target + (target > easy ? " (rising)" : target < easy ? " (falling)" : " (steady)"));
+        EasyMeter.Term worst = this.easyMeter.worstTerm();
+        if (worst != null) {
+            b.add("Pulling it down", worst.label()).warn();
+        }
+        b.add("Baseline", String.valueOf(Math.round(this.getStat(LineageStats.EASY_BASELINE))));
+        for (EasyMeter.Term term : this.easyMeter.terms()) {
+            int points = Math.round(term.points());
+            b.add(term.label(), (points > 0 ? "+" : "") + points).level(
+                    points < 0 ? GoheiReport.WARN : GoheiReport.GOOD);
+        }
+        int uneasy = this.easyMeter.uneasyCount();
+        if (uneasy > 0) {
+            b.add("Uneasy memories", String.valueOf(uneasy)).warn();
+        }
     }
 
     // ---- Species and lineage ----
@@ -649,6 +734,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         builder.define(NEWBORN, false);
         builder.define(TYPE, YukkuriType.MARISA.ordinal());
         builder.define(EYES, EyeSet.BASIC_EYES.ordinal());
+        builder.define(EASY, 50);
+        builder.define(EASY_TARGET, 50);
     }
 
     public boolean isNewborn() {
@@ -738,6 +825,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 this.hurt(this.damageSources().starve(), STARVE_DAMAGE); // starving kills
             }
             this.tickPregnancy();
+            if (this.tickCount % EasyMeter.UPDATE_TICKS == 0) {
+                this.easyMeter.tick(this);
+                this.syncEasy();
+            }
             if (!this.route.isEmpty() && this.tickCount - this.routeUsedTick > ROUTE_STALE_TICKS) {
                 this.route.clear(); // no goal is following it any more (it found food, or turned to something else)
                 this.routeTarget = null;
@@ -926,6 +1017,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Registers what the gohei shows of a Yukkuri and of a nest. Called once at startup (see GoheiItem).
     public static void registerGoheiSections() {
         GoheiSections.register("Status", 100, YukkuriEntity::addStatusLines);
+        GoheiSections.register("Easy", 150, YukkuriEntity::addEasyLines);
         GoheiSections.register("Family", 200, YukkuriEntity::addFamilyLines);
         GoheiSections.register("Nest", 300, YukkuriEntity::addOwnNestLines);
         GoheiSections.register("Food", 400, YukkuriEntity::addFoodLines);
@@ -943,6 +1035,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         Level level = this.level();
         b.add("Hunger", this.hunger + "/" + MAX_HUNGER).bar(this.hunger * 100 / MAX_HUNGER)
                 .level(hungerLevel(this.hunger)).compact();
+        b.add("Easy", this.getEasy() + "/100").bar(this.getEasy()).level(easyLevel(this.getEasy())).compact();
         if (this.isBaby()) {
             // Shown against the best pace for its stage, so a full baby reads 100%
             int pace = Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100);
@@ -1791,6 +1884,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         YukkuriEntity companion = this.getCompanion();
         if (companion != null) {
             companion.companionId = null; // widowed: free to pair up again
+            companion.shockEasy(-25.0f, EasyModifiers.LOST_MATE);
         }
         super.die(source);
     }

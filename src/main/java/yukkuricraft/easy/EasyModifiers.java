@@ -1,0 +1,64 @@
+package yukkuricraft.easy;
+
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+// Timed events that push a Yukkuri's easy target up or down for a while: "ate a liked food", "was attacked",
+// "lost its mate". Each one is defined once, here, and applied with yukkuri.addEasyModifier(EasyModifiers.X).
+//
+// To add one:
+//     public static final Def ATE_SWEET = register("ate_sweet", "Sweet-sweet", 12, 90, false);
+// (id, label shown in the gohei, how many points it adds to the target, how many seconds it lasts, and whether it is
+// an uneasy memory, which pooping clears). The id is saved, so never rename it once it has shipped.
+//
+// It adds a flat amount for its whole duration and then stops: the meter's smoothing already makes the change
+// gradual, so a modifier that fades too would smooth things twice.
+public final class EasyModifiers {
+    // What happens when the same modifier is applied again while it is still running
+    public enum Stacking {
+        REFRESH, // one at a time: it just starts its time over
+        STACK,   // another one is added, up to a limit (past it, the time of all of them starts over)
+        IGNORE   // the running one is left alone
+    }
+
+    // value: points added to the target (negative makes it worse). uneasy: a bad memory that pooping clears.
+    public record Def(String id, String label, float value, int seconds, boolean uneasy, Stacking stacking,
+                      int maxStacks) {
+    }
+
+    private static final Map<String, Def> BY_ID = new LinkedHashMap<>();
+
+    // Something with a body attacked it (starving and the rain don't count: they are conditions already)
+    public static final Def ATTACKED = register("attacked", "Was attacked", -10, 60, true);
+
+    // Its mate died
+    public static final Def LOST_MATE = register("lost_mate", "Lost its mate", -15, 300, true);
+
+    private EasyModifiers() {
+    }
+
+    // A modifier that refreshes when applied again
+    public static Def register(String id, String label, float value, int seconds, boolean uneasy) {
+        return register(id, label, value, seconds, uneasy, Stacking.REFRESH, 1);
+    }
+
+    public static Def register(String id, String label, float value, int seconds, boolean uneasy,
+                               Stacking stacking, int maxStacks) {
+        Def def = new Def(id, label, value, seconds, uneasy, stacking, Math.max(1, maxStacks));
+        BY_ID.put(id, def);
+        return def;
+    }
+
+    @Nullable
+    public static Def byId(String id) {
+        return BY_ID.get(id);
+    }
+
+    public static Collection<Def> all() {
+        return Collections.unmodifiableCollection(BY_ID.values());
+    }
+}
