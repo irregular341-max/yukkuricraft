@@ -26,7 +26,11 @@ import java.util.Locale;
 //   Cake       it eats a cake. The action bar shows how it tasted and what the tongue did.
 //   Grass      it eats a bit of grass: bitter, so it toughens the tongue (and tastes awful to a spoiled one).
 //   Tongue     cycles its tongue: tough (0), picky (50), spoiled (100).
-//   Clear      forgets its uneasy memories (what pooping will do).
+//   Scare      an upsetting shock (an uneasy memory). If it has eaten (feed it Cake first), it poops almost at once,
+//              right where it is, and forgets it. It won't do it again for a minute.
+//   Clear      forgets its uneasy memories (without pooping).
+//   Urge       it needs to poop: it walks off from home, squats, and leaves bean paste. Poop: it does it right now.
+//   Dry        an adult's water drops to nothing: it can't poop properly until it has drunk.
 //   Reroll     new inherited stats, as if it were a new wild one: look at the Lineage tab and the likes.
 public final class GoheiTests {
     private static final String TAB = "Tests";
@@ -56,7 +60,13 @@ public final class GoheiTests {
             int cleared = y.clearUneasyMemories();
             player.displayClientMessage(Component.literal("Cleared " + cleared + " uneasy memories"), true);
         });
-        add("t_reroll", "T: Reroll", "New inherited stats, as a new wild one", 8, (player, y) -> y.rerollLineage());
+        add("t_scare", "T: Scare", "An upsetting shock: it poops at once if it has eaten (feed it Cake first)", 8,
+                (player, y) -> y.shockEasy(-15.0f, EasyModifiers.ATTACKED));
+        add("t_urge", "T: Urge", "It needs to poop now (it walks off to do it)", 9, (player, y) -> y.setBowelForTest(1.2f));
+        add("t_poop", "T: Poop", "It poops right now: bean paste, memories forgotten, relief", 10, (player, y) -> y.poop());
+        add("t_dry", "T: Dry", "Its water drops to nothing: an adult is constipated until it drinks", 12,
+                (player, y) -> y.setHydrationForTest(0.0f));
+        add("t_reroll", "T: Reroll", "New inherited stats, as a new wild one", 11, (player, y) -> y.rerollLineage());
     }
 
     private static void add(String id, String label, String tooltip, int index, GoheiButtons.Action action) {
@@ -74,6 +84,10 @@ public final class GoheiTests {
         b.add("Wants food now", y.wantsFood() ? "yes" : "no");
         b.add("Comfort eating", y.canOvereat() ? "yes" : "no");
         b.add("Uneasy memories", String.valueOf(y.uneasyMemoryCount()));
+        b.add("Poops from stress", y.isStressedToPoop() ? "yes, now" : "no");
+        b.add("Constipated", y.isConstipated() ? "yes: " + y.whyConstipated() : "no");
+        b.add("Anti-easiness syndrome", y.isAntiEasy() ? "yes" : "no");
+        b.add("Bowel", String.format(Locale.ROOT, "%.1f", y.getBowelUrge()) + " (needs to go at 1.0, can't hold at 1.5)");
         b.add("Tongue", Math.round(y.getTongueSpoilage()) + "/100 (sweets x"
                 + String.format(Locale.ROOT, "%.2f", y.getTongueFactor()) + ")").bar(Math.round(y.getTongueSpoilage()));
         b.add("Cake would taste", String.format(Locale.ROOT, "%+.1f",

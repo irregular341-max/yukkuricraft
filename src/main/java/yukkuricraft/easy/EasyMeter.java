@@ -143,6 +143,17 @@ public final class EasyMeter {
         return false;
     }
 
+    // How heavy its uneasy memories are altogether: the size of each one's push on the target, added up
+    public float uneasyWeight() {
+        float weight = 0.0f;
+        for (Active modifier : active) {
+            if (modifier.def.uneasy()) {
+                weight += Math.abs(modifier.value);
+            }
+        }
+        return weight;
+    }
+
     public int uneasyCount() {
         int count = 0;
         for (Active modifier : active) {

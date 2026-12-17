@@ -13,6 +13,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ItemParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -95,11 +96,13 @@ import yukkuricraft.food.Taste;
 import yukkuricraft.food.YukkuriFoods;
 import yukkuricraft.entity.ai.CollectFoodGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
+import yukkuricraft.entity.ai.DrinkWaterGoal;
 import yukkuricraft.entity.ai.EatBlocksGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.EatStashGoal;
 import yukkuricraft.entity.ai.ExploreForFoodGoal;
 import yukkuricraft.entity.ai.FeedYoungGoal;
+import yukkuricraft.entity.ai.PoopGoal;
 import yukkuricraft.entity.ai.FollowCompanionGoal;
 import yukkuricraft.entity.ai.GoHomeGoal;
 import yukkuricraft.entity.ai.GoToNestGoal;
@@ -135,6 +138,10 @@ import yukkuricraft.network.GoheiReport.Entry;
 public class YukkuriEntity extends Animal implements GeoEntity {
     private static final RawAnimation IDLE = RawAnimation.begin().thenLoop("animation.yukkuri.idle");
     private static final RawAnimation HOP = RawAnimation.begin().thenLoop("animation.yukkuri.hop");
+    // 1.5 seconds long (PoopGoal.ANIMATION_TICKS). It must be in every stage's animation file.
+    // The dance the young have to do before they can poop properly (PoopGoal.DANCE_TICKS long, 4 seconds)
+    private static final RawAnimation POO_POO_DANCE = RawAnimation.begin().thenPlay("animation.yukkuri.poopoo_dance");
+    private static final RawAnimation POOPING = RawAnimation.begin().thenPlay("animation.yukkuri.pooping");
 
     // Rain damage: RAIN_DAMAGE health every RAIN_DAMAGE_INTERVAL ticks (20 ticks = 1 second)
     private static final int RAIN_DAMAGE_INTERVAL = 40;
@@ -308,6 +315,28 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int EAT_CARRIED_INTERVAL = 20;         // a hungry Yukkuri checks its hands this often
     private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
     private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
+    // After an uneasy experience heavy enough (the uneasy memories add up to this much), it poops almost at once, on the
+    // spot, to feel better. It needs something in it to do that, and not to have gone in the last minute.
+    private static final float STRESS_POOP_WEIGHT = 10.0f;    // one attack, or a deep grief
+    private static final float STRESS_POOP_MIN_BOWEL = 3.0f;  // hunger points of food it has eaten and not yet pooped
+    private static final int STRESS_POOP_COOLDOWN = 1200;     // ticks since it last pooped
+    private static final float POOP_RELIEF_SHOCK = 6.0f;      // easy it gains the moment it has gone
+    // Pooping properly. The young (ako and ko) have to do the poo poo dance first, or they are constipated: a ko can
+    // do it alone, an ako only sometimes (SOLO_DANCE_CHANCE) and otherwise needs a parent close by. An adult has to
+    // have drunk enough water.
+    private static final float SOLO_DANCE_CHANCE = 0.3f;
+    private static final double PARENT_HELP_RADIUS_SQR = 100.0; // 10 blocks
+    public static final float MAX_HYDRATION = 100.0f;
+    public static final float THIRSTY_BELOW = 50.0f;        // an adult goes looking for water
+    private static final float POOP_HYDRATION = 30.0f;      // an adult needs at least this to poop properly
+    private static final float HYDRATION_LOSS = 0.1f;       // per second (from full to constipated in about 12 minutes)
+    // Anti-easiness syndrome: at zero easy an adult or ko can do nothing until its easy climbs back to the recovery
+    // level. An ako doesn't last that long: it poops itself to death after this many seconds at zero.
+    private static final int RECOVER_EASY = 10;
+    private static final int AKO_DEATH_SECONDS = 5;
+    private static final float POOP_THRESHOLD = 10.0f;     // it needs to go after eating this much
+    private static final float DESPERATE_FACTOR = 1.5f;     // and can't wait any longer at this much
+    private static final float MAX_BOWEL = POOP_THRESHOLD * 3.0f;
     private static final int HOME_PLACE_CACHE_TICKS = 100;
     private static final float TASTE_NOTICED = 0.1f;      // a taste weaker than this doesn't change its mood
     private static final float MAX_TASTE_STRENGTH = 3.0f;
@@ -347,6 +376,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     @Nullable
     private BlockPos homePlaceFor;
     private int homePlaceTick;
+    private float bowel;                          // what it has eaten and not yet pooped (hunger points)
+    private int lastPoopTick = -STRESS_POOP_COOLDOWN;
+    private float hydration = MAX_HYDRATION;      // an adult's water: it needs it to poop properly
+    private boolean danced;                       // the young have done the poo poo dance for the poop they need to do
+    private float soloDanceRoll = this.random.nextFloat(); // below SOLO_DANCE_CHANCE, an ako can dance without a parent
+    private int zeroEasySeconds;
     private float tongueSpoilage;                 // 0 (tough) to 100 (spoiled): sweets spoil it, bitter food toughens it
 
     // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
@@ -454,6 +489,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final EntityDataAccessor<Integer> EASY_TARGET =
             SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
 
+    // Whether it is squatting to poop, for the animation: 0 no, 1 normally, 2 upset (played faster)
+    private static final EntityDataAccessor<Integer> POOP_POSE =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+    public static final int POSE_NONE = 0;
+    public static final int POSE_POOP = 1;
+    public static final int POSE_POOP_QUICK = 2;
+    public static final int POSE_DANCE = 3;        // the poo poo dance
+    public static final int POSE_DANCE_QUICK = 4;
+
+    // Anti-easiness syndrome: easy hit zero, and it can't do anything until it has recovered
+    private static final EntityDataAccessor<Boolean> ANTI_EASY =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.BOOLEAN);
+
     private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
 
     public YukkuriEntity(EntityType<? extends Animal> type, Level level) {
@@ -506,6 +554,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.putInt("Hunger", this.hunger);
         tag.put("Easy", this.easyMeter.save());
         tag.putFloat("TongueSpoilage", this.tongueSpoilage);
+        tag.putFloat("Bowel", this.bowel);
+        tag.putFloat("Hydration", this.hydration);
+        tag.putBoolean("Danced", this.danced);
+        tag.putBoolean("AntiEasy", this.isAntiEasy());
+        tag.putInt("ZeroEasySeconds", this.zeroEasySeconds);
         tag.putBoolean("Hunter", this.bornHunter);
         tag.putBoolean("Wife", this.wife);
         if (this.companionId != null) {
@@ -619,6 +672,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (tag.contains("Hunger")) {
             this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
+        this.bowel = Math.clamp(tag.getFloat("Bowel"), 0.0f, MAX_BOWEL);
+        if (tag.contains("Hydration")) {
+            this.hydration = Math.clamp(tag.getFloat("Hydration"), 0.0f, MAX_HYDRATION);
+        }
+        this.danced = tag.getBoolean("Danced");
+        this.entityData.set(ANTI_EASY, tag.getBoolean("AntiEasy"));
+        this.zeroEasySeconds = tag.getInt("ZeroEasySeconds");
         if (tag.contains("TongueSpoilage")) {
             this.tongueSpoilage = Math.clamp(tag.getFloat("TongueSpoilage"), 0.0f, Taste.MAX_SPOILAGE);
         }
@@ -764,7 +824,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
         int uneasy = this.easyMeter.uneasyCount();
         if (uneasy > 0) {
-            b.add("Uneasy memories", String.valueOf(uneasy));
+            b.add("Uneasy memories", uneasy + " (weight " + Math.round(this.easyMeter.uneasyWeight()) + ", it poops at "
+                    + Math.round(STRESS_POOP_WEIGHT) + ")");
         }
     }
 
@@ -809,6 +870,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         builder.define(EYES, EyeSet.BASIC_EYES.ordinal());
         builder.define(EASY, 50);
         builder.define(EASY_TARGET, 50);
+        builder.define(POOP_POSE, POSE_NONE);
+        builder.define(ANTI_EASY, false);
     }
 
     public boolean isNewborn() {
@@ -841,6 +904,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
         this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1)); // food, and sweets (even when full)
         this.goalSelector.addGoal(4, new EatStashGoal(this, 1.0));
+        this.goalSelector.addGoal(2, new PoopGoal(this, 1.0, true));  // after something upsetting: at once, right here
+        this.goalSelector.addGoal(5, new PoopGoal(this, 1.0));        // after eating: when it needs to, away from home
+        this.goalSelector.addGoal(5, new DrinkWaterGoal(this, 1.0));  // an adult needs water to poop properly
         this.goalSelector.addGoal(5, new EatBlocksGoal(this, 1.0, false));
         this.goalSelector.addGoal(5, new StoreFoodGoal(this, 1.0));
         this.goalSelector.addGoal(5, new TemptGoal(this, 1.1, this::isFood, false));
@@ -901,6 +967,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (this.tickCount % EasyMeter.UPDATE_TICKS == 0) {
                 this.easyMeter.tick(this);
                 this.syncEasy();
+                this.hydration = Math.max(0.0f, this.hydration - HYDRATION_LOSS);
+                this.updateAntiEasy();
             }
             if (!this.route.isEmpty() && this.tickCount - this.routeUsedTick > ROUTE_STALE_TICKS) {
                 this.route.clear(); // no goal is following it any more (it found food, or turned to something else)
@@ -912,7 +980,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                     this.traceParticles();
                 }
             }
-            if (this.tickCount % EAT_CARRIED_INTERVAL == 0) {
+            if (this.tickCount % EAT_CARRIED_INTERVAL == 0 && !this.isAntiEasy()) {
                 this.eatCarriedIfHungry();
             }
             if (this.tickCount % NEST_CHECK_INTERVAL == 0) {
@@ -930,7 +998,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (this.tickCount % EXPLORE_CHECK_INTERVAL == 0 && !this.staysNearNest()) {
                 this.explored.markVisited(this.blockPosition(), this.level().getGameTime());
             }
-            if (this.tickCount % AUTO_BREED_INTERVAL == 0) {
+            if (this.tickCount % AUTO_BREED_INTERVAL == 0 && !this.isAntiEasy()) {
                 this.tryAutoBreed();
             }
         }
@@ -1110,6 +1178,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         b.add("Hunger", this.hunger + "/" + MAX_HUNGER).bar(this.hunger * 100 / MAX_HUNGER)
                 .level(hungerLevel(this.hunger)).compact();
         b.add("Easy", this.getEasy() + "/100").bar(this.getEasy()).level(easyLevel(this.getEasy())).compact();
+        if (this.isAntiEasy()) {
+            b.add("Condition", "anti-easiness syndrome: it can't do anything until it is easier").bad().compact();
+        } else if (this.isNewborn() && this.getEasy() <= 0) {
+            b.add("Condition", "pooping itself to death").bad().compact();
+        }
         if (this.isBaby()) {
             // Shown against the best pace for its stage, so a full baby reads 100%
             int pace = Math.round(this.getGrowthRate() / this.bestGrowthRate() * 100);
@@ -1190,6 +1263,16 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         int spoilage = Math.round(this.tongueSpoilage);
         b.add("Tongue", Taste.describe(this.tongueSpoilage) + " (" + spoilage + "/100)").bar(spoilage)
                 .level(spoilage >= 70 ? GoheiReport.WARN : GoheiReport.NORMAL);
+        int urge = Math.round(this.getBowelUrge() * 100);
+        b.add("Bowel", this.isConstipated() ? "constipated: " + this.whyConstipated()
+                        : this.isDesperateToPoop() ? "can't hold it" : this.needsToPoop() ? "needs to poop" : "fine")
+                .bar(Math.min(100, urge * 2 / 3))
+                .level(this.isDesperateToPoop() || this.isConstipated() ? GoheiReport.WARN : GoheiReport.NORMAL);
+        if (!this.isBaby()) {
+            int water = Math.round(this.hydration);
+            b.add("Water", water + "/100" + (this.hydration < POOP_HYDRATION ? " (too dry to poop)" : ""))
+                    .bar(water).level(this.hydration < POOP_HYDRATION ? GoheiReport.WARN : GoheiReport.NORMAL);
+        }
         List<String> likes = new ArrayList<>();
         List<String> dislikes = new ArrayList<>();
         sortTaste(LineageStats.LIKES_SWEET, "sweets", likes, dislikes);
@@ -1749,6 +1832,167 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return YukkuriFoods.of(stack).hunger();
     }
 
+    // ---- Pooping ----
+
+    public boolean needsToPoop() {
+        return this.bowel >= POOP_THRESHOLD;
+    }
+
+    public boolean isDesperateToPoop() {
+        return this.bowel >= POOP_THRESHOLD * DESPERATE_FACTOR;
+    }
+
+    // ---- Pooping properly ----
+
+    // Can it poop properly right now? The young have to do the poo poo dance first: a ko can do it alone, an ako
+    // only sometimes, and otherwise it needs a parent near. An adult must have drunk enough water.
+    public boolean canPoopProperly() {
+        if (!this.isBaby()) {
+            return this.hydration >= POOP_HYDRATION;
+        }
+        return this.danced || this.isAdolescent() || this.soloDanceRoll < SOLO_DANCE_CHANCE || this.parentNear();
+    }
+
+    // It has to go and can't (it is dry, or it needs a parent to dance with): constipated
+    public boolean isConstipated() {
+        return this.needsToPoop() && !this.canPoopProperly();
+    }
+
+    public String whyConstipated() {
+        return this.isBaby() ? "it needs a parent near to do the poo poo dance" : "it needs to drink water";
+    }
+
+    // The young have to dance first, until they have
+    public boolean mustDance() {
+        return this.isBaby() && !this.danced;
+    }
+
+    public void setDanced(boolean danced) {
+        this.danced = danced;
+    }
+
+    // One of the adults of the nest it was born at is close by
+    private boolean parentNear() {
+        if (this.homeNestPos == null) {
+            return false;
+        }
+        for (YukkuriEntity parent : getNestOccupants(this.level(), this.homeNestPos)) {
+            if (!parent.isBaby() && parent.isAlive() && this.distanceToSqr(parent) <= PARENT_HELP_RADIUS_SQR) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- Water ----
+
+    public float getHydration() {
+        return this.hydration;
+    }
+
+    public boolean wantsWater() {
+        return !this.isBaby() && this.hydration < THIRSTY_BELOW;
+    }
+
+    public void drink(float amount) {
+        this.hydration = Math.min(MAX_HYDRATION, this.hydration + amount);
+    }
+
+    public void setHydrationForTest(float hydration) {
+        this.hydration = Math.clamp(hydration, 0.0f, MAX_HYDRATION);
+    }
+
+    // ---- Anti-easiness syndrome ----
+
+    public boolean isAntiEasy() {
+        return this.entityData.get(ANTI_EASY);
+    }
+
+    // Once a second. At zero easy an adult or ko comes down with it (and can do nothing until its easy is back above
+    // RECOVER_EASY); an ako poops itself to death after a few seconds at zero.
+    private void updateAntiEasy() {
+        boolean zero = this.getEasy() <= 0;
+        if (this.isNewborn()) {
+            this.zeroEasySeconds = zero ? this.zeroEasySeconds + 1 : 0;
+            if (zero) {
+                this.playSound(SoundEvents.SLIME_SQUISH_SMALL, 1.0f, 1.2f);
+                if (this.zeroEasySeconds >= AKO_DEATH_SECONDS) {
+                    this.poopToDeath();
+                }
+            }
+            return;
+        }
+        boolean sick = this.isAntiEasy();
+        if (!sick && zero) {
+            this.entityData.set(ANTI_EASY, true);
+            // whatever it was in the middle of stops now (and none of its goals run while it is ill)
+            for (WrappedGoal wrapped : this.goalSelector.getAvailableGoals()) {
+                if (wrapped.isRunning()) {
+                    wrapped.stop();
+                }
+            }
+            this.getNavigation().stop();
+        } else if (sick && this.getEasy() >= RECOVER_EASY) {
+            this.entityData.set(ANTI_EASY, false);
+        }
+    }
+
+    // Nothing runs while it is ill: it just stands there. (An immobile mob doesn't think or move at all.)
+    @Override
+    protected boolean isImmobile() {
+        return this.isAntiEasy() || super.isImmobile();
+    }
+
+    // The ako's end: it can't stop, and there is nothing left of it but bean paste
+    private void poopToDeath() {
+        this.spawnAtLocation(new ItemStack(ModItems.BEAN_PASTE));
+        this.hurt(this.damageSources().genericKill(), this.getMaxHealth() + 1.0f);
+    }
+
+    // Starts or ends the squat animation (POSE_NONE, POSE_POOP or POSE_POOP_QUICK). Server only.
+    public void setPoopPose(int pose) {
+        this.entityData.set(POOP_POSE, pose);
+    }
+
+    // Is it so uneasy that it will poop right now? Its uneasy memories are heavy enough, it has something in it to
+    // poop, and it hasn't gone in the last minute (so frightening one over and over is no endless supply of bean paste).
+    public boolean isStressedToPoop() {
+        return this.easyMeter.uneasyWeight() >= STRESS_POOP_WEIGHT && this.bowel >= STRESS_POOP_MIN_BOWEL
+                && this.tickCount - this.lastPoopTick >= STRESS_POOP_COOLDOWN;
+    }
+
+    // How badly: 0 when empty, 1 at the point it needs to go, 1.5 when it can't wait
+    public float getBowelUrge() {
+        return this.bowel / POOP_THRESHOLD;
+    }
+
+    // It poops. What comes out is bean paste (it is what they are made of), which it won't eat and which revolts it
+    // to see. Afterwards it forgets its uneasy memories and feels better, the more it had been carrying around.
+    public void poop() {
+        if (this.level().isClientSide()) {
+            return;
+        }
+        ItemStack paste = new ItemStack(ModItems.BEAN_PASTE);
+        this.spawnAtLocation(paste);
+        this.playSound(SoundEvents.SLIME_SQUISH_SMALL, 1.0f, 1.0f);
+        if (this.level() instanceof ServerLevel serverLevel) {
+            serverLevel.sendParticles(new ItemParticleOption(ParticleTypes.ITEM, paste),
+                    this.getX(), this.getY() + 0.2, this.getZ(), 8, 0.15, 0.1, 0.15, 0.04);
+        }
+        this.bowel = Math.max(0.0f, this.bowel - POOP_THRESHOLD);
+        this.lastPoopTick = this.tickCount;
+        this.danced = false; // next time it has to dance again
+        this.soloDanceRoll = this.random.nextFloat();
+        int forgotten = this.clearUneasyMemories();
+        // It enjoys it: easy jumps the moment it has gone, and stays up for a while
+        this.shockEasy(POOP_RELIEF_SHOCK, null);
+        this.addEasyModifier(EasyModifiers.RELIEF, 1.0f + 0.5f * Math.min(forgotten, 2));
+    }
+
+    public void setBowelForTest(float urge) {
+        this.bowel = Math.clamp(urge * POOP_THRESHOLD, 0.0f, MAX_BOWEL);
+    }
+
     // The tongue: 0 (tough) to 100 (spoiled). Sweets spoil it, bitter food toughens it back.
     public float getTongueSpoilage() {
         return this.tongueSpoilage;
@@ -1833,6 +2077,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Eating fills the stomach and lifts its easy: a bigger meal more, something sweet more still
     private void consume(FoodValue food) {
         this.hunger = Math.min(MAX_HUNGER, this.hunger + food.hunger());
+        this.bowel = Math.min(MAX_BOWEL, this.bowel + food.hunger()); // all of it comes out in the end
         this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
         float taste = Taste.judge(this, food); // judged by the tongue it has now, before this bite changes it
         this.tongueSpoilage = Math.clamp(this.tongueSpoilage + Taste.spoilageChange(food, this.isBaby()),
@@ -3569,6 +3814,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             }
             // GeckoLib's isMoving() needs a fairly fast walk, so slow babies never counted as moving.
             // A lower threshold on the walk animation speed works for every stage.
+            int poopPose = this.entityData.get(POOP_POSE);
+            if (poopPose != POSE_NONE) {
+                // an upset one does it faster: the same animation, played quicker
+                boolean quick = poopPose == POSE_POOP_QUICK || poopPose == POSE_DANCE_QUICK;
+                state.getController().setAnimationSpeed(quick ? PoopGoal.QUICK_SPEED : 1.0);
+                return state.setAndContinue(poopPose >= POSE_DANCE ? POO_POO_DANCE : POOPING);
+            }
+            state.getController().setAnimationSpeed(1.0);
             boolean moving = this.walkAnimation.speed() > MOVING_THRESHOLD;
             return state.setAndContinue(moving ? HOP : IDLE);
         }));

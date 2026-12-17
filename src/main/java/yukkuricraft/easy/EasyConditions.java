@@ -1,9 +1,11 @@
 package yukkuricraft.easy;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.item.ItemEntity;
 import org.jetbrains.annotations.Nullable;
 import yukkuricraft.entity.YukkuriEntity;
 import yukkuricraft.nest.EasyPlace;
+import yukkuricraft.registry.ModItems;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,8 +33,12 @@ public final class EasyConditions {
     private static final int QUALITY_MAX = 10;     // a perfect plank room is 27, +8 for size, +2 for one entrance
     private static final int OPEN_MALUS = 15;      // open space (no real room at all)
     private static final int EXTRA_OPENING_MALUS = 5;
+    private static final double MESS_RADIUS = 5.0;
+    private static final int MESS_MALUS = 4;
+    private static final int MAX_MESS_MALUS = 12;
     private static final double HOME_RADIUS = 8.0;
     private static final double FAMILY_RADIUS = 10.0;
+    private static final double CONSTIPATED_MALUS = 10.0;
 
     // Empty at -30, neutral at about two thirds full, +15 when full
     public static final Condition STOMACH = register("stomach", "Stomach",
@@ -66,6 +72,22 @@ public final class EasyConditions {
             return -OPEN_MALUS;
         }
         return -Math.min(OPEN_MALUS, EXTRA_OPENING_MALUS * Math.max(0, place.exits().size() - 1));
+    });
+
+    // Needing to poop: nothing at first, then more and more uncomfortable the longer it holds it
+    public static final Condition NEEDS_TO_POOP = register("needs_to_poop", "Needs to poop",
+            y -> -15.0 * Math.clamp(y.getBowelUrge() - 0.5f, 0.0f, 1.0f));
+
+    // Having to go and not being able to (too dry, or no parent near to do the poo poo dance with)
+    public static final Condition CONSTIPATED = register("constipated", "Constipated",
+            y -> y.isConstipated() ? -CONSTIPATED_MALUS : 0.0);
+
+    // Bean paste lying about (someone's poop, or what is left of a dead Yukkuri) revolts them: it is their own insides,
+    // out where anyone can see it. -4 for each pile near it, up to -12.
+    public static final Condition REVOLTED = register("revolted", "Revolted by bean paste", y -> {
+        int piles = y.level().getEntitiesOfClass(ItemEntity.class, y.getBoundingBox().inflate(MESS_RADIUS),
+                item -> item.getItem().is(ModItems.BEAN_PASTE)).size();
+        return -Math.min(MAX_MESS_MALUS, MESS_MALUS * piles);
     });
 
     // Family close by: its mate and the others who share its nest, 5 each up to 10
