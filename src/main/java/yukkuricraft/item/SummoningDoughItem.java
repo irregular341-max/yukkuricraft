@@ -19,7 +19,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.jetbrains.annotations.Nullable;
-import yukkuricraft.entity.ModEntities;
+import yukkuricraft.registry.ModEntities;
 
 // How Yukkuri come into the world (besides the spawn egg). Right-click: six Yukkuri, each of a random type and eye
 // set, appear together somewhere suitable not far from the player, everybody is told, and the dough is used up.

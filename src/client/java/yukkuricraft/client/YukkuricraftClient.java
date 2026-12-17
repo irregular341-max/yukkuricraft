@@ -1,6 +1,9 @@
 package yukkuricraft.client;
 
-import yukkuricraft.entity.ModEntities;
+import yukkuricraft.client.gohei.ClientFollow;
+import yukkuricraft.client.gohei.GoheiReportScreen;
+import yukkuricraft.client.gohei.LocateMarkers;
+import yukkuricraft.registry.ModEntities;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;

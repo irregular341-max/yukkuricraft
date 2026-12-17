@@ -8,9 +8,10 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
-import yukkuricraft.block.ModBlocks;
-import yukkuricraft.entity.EasyPlace;
-import yukkuricraft.entity.NestQuality;
+import yukkuricraft.registry.ModBlocks;
+import yukkuricraft.nest.DigWork;
+import yukkuricraft.nest.EasyPlace;
+import yukkuricraft.nest.NestQuality;
 import yukkuricraft.entity.YukkuriEntity;
 
 import java.util.ArrayList;

@@ -10,9 +10,9 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import yukkuricraft.Yukkuricraft;
-import yukkuricraft.entity.GoheiButtons;
+import yukkuricraft.gohei.GoheiButtons;
 import yukkuricraft.entity.YukkuriEntity;
-import yukkuricraft.item.GoheiItem;
+import yukkuricraft.gohei.GoheiItem;
 
 // A button pressed in the gohei's window (see GoheiButtons): sent to the server, which does it and sends the report
 // again

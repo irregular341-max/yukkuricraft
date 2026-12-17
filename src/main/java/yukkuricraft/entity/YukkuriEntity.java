@@ -90,7 +90,19 @@ import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
-import yukkuricraft.item.GoheiItem;
+import yukkuricraft.gohei.GoheiButtons;
+import yukkuricraft.gohei.GoheiSections;
+import yukkuricraft.gohei.GoheiItem;
+import yukkuricraft.lineage.Lineage;
+import yukkuricraft.lineage.LineageStat;
+import yukkuricraft.lineage.LineageStats;
+import yukkuricraft.map.Abundance;
+import yukkuricraft.map.ExploredMap;
+import yukkuricraft.map.FoodSite;
+import yukkuricraft.map.WaypointMap;
+import yukkuricraft.nest.EasyPlace;
+import yukkuricraft.nest.NestQuality;
+import yukkuricraft.nest.NestStash;
 import yukkuricraft.network.GoheiReport;
 import yukkuricraft.network.GoheiReport.Entry;
 import yukkuricraft.network.GoheiReportPayload;
@@ -107,9 +119,10 @@ import yukkuricraft.entity.ai.RevisitFoodGoal;
 import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
-import yukkuricraft.ModSounds;
-import yukkuricraft.item.ModItems;
-import yukkuricraft.item.TraceMode;
+import yukkuricraft.registry.ModEntities;
+import yukkuricraft.registry.ModSounds;
+import yukkuricraft.registry.ModItems;
+import yukkuricraft.gohei.TraceMode;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
@@ -380,6 +393,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private YukkuriType pregnancyPartnerType; // the other parent's type, for the babies
     @Nullable
     private EyeSet pregnancyPartnerEyes;      // the other parent's eyes, for the babies
+    @Nullable
+    private Lineage pregnancyPartnerLineage;  // the other parent's paste lineage, for the babies
+    @Nullable
+    private UUID pregnancyPartnerId;
+    @Nullable
+    private Lineage lineage;                  // the stats it inherited (see getLineage). Saved.
     private float growthHeldBack;             // growth owed back to a slow-growing baby (see aiStep)
     private int traceTicks;                   // while above 0, a gohei shows this Yukkuri's paths (see traceParticles)
     private long homeBlockedSince = -1;       // game time it first couldn't find a way home (-1 = it can)
@@ -462,6 +481,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         super.addAdditionalSaveData(tag);
         tag.putString("YukkuriType", this.getYukkuriType().getName());
         tag.putString("EyeSet", this.getEyeSet().getName());
+        tag.put("Lineage", this.getLineage().save());
         tag.putInt("Hunger", this.hunger);
         tag.putBoolean("Hunter", this.bornHunter);
         tag.putBoolean("Wife", this.wife);
@@ -531,6 +551,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (tag.contains("EyeSet")) {
             this.setEyeSet(EyeSet.byName(tag.getString("EyeSet")));
         }
+        // An older Yukkuri with no saved lineage is given one the first time it is needed (see getLineage)
+        this.lineage = tag.contains("Lineage")
+                ? Lineage.load(tag.getCompound("Lineage"), this.getYukkuriType()) : null;
         this.nestPos = getPos(tag, "Nest");
         this.homeNestPos = getPos(tag, "Home");
         this.waypoints.load(tag.getLongArray("WaypointPos"), tag.getIntArray("WaypointLinks"),
@@ -559,6 +582,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 ? YukkuriType.byName(tag.getString("PartnerType")) : null;
         this.pregnancyPartnerEyes = tag.contains("PartnerEyes")
                 ? EyeSet.byName(tag.getString("PartnerEyes")) : null;
+        this.pregnancyPartnerLineage = tag.contains("PartnerLineage")
+                ? Lineage.load(tag.getCompound("PartnerLineage"),
+                this.pregnancyPartnerType != null ? this.pregnancyPartnerType : this.getYukkuriType()) : null;
+        this.pregnancyPartnerId = tag.hasUUID("PartnerId") ? tag.getUUID("PartnerId") : null;
         this.postpartumTicks = tag.getInt("Postpartum");
         this.litterId = tag.getLong("Litter");
         this.wife = tag.getBoolean("Wife");
@@ -578,8 +605,25 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         SpawnGroupData data = super.finalizeSpawn(level, difficulty, spawnType, groupData);
         this.setYukkuriType(YukkuriType.random(level.getRandom()));
         this.setEyeSet(EyeSet.random(level.getRandom()));
+        this.lineage = Lineage.founder(this.getYukkuriType(), level.getRandom());
         this.putOnAccessory();
         return data;
+    }
+
+    // ---- Species and lineage ----
+
+    // Its inherited stats. A Yukkuri that has none yet (one saved before lineages existed, or made some other way)
+    // becomes a founder of its species the first time they are asked for.
+    public Lineage getLineage() {
+        if (this.lineage == null) {
+            this.lineage = Lineage.founder(this.getYukkuriType(), this.random);
+        }
+        return this.lineage;
+    }
+
+    // One inherited stat: yukkuri.getStat(LineageStats.TRUST). See LineageStats for the list and how to add one.
+    public float getStat(LineageStat stat) {
+        return this.getLineage().get(stat);
     }
 
     // What it leaves behind when it dies depends on its type (see YukkuriType.rollDrops)
@@ -886,6 +930,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         GoheiSections.register("Nest", 300, YukkuriEntity::addOwnNestLines);
         GoheiSections.register("Food", 400, YukkuriEntity::addFoodLines);
         GoheiSections.register("Map", 500, YukkuriEntity::addMapLines);
+        GoheiSections.register("Lineage", 600, YukkuriEntity::addLineageLines);
         GoheiSections.registerNest("Nest", 100, (level, nest, b, viewer) -> addNestLines(b, level, nest, viewer));
         GoheiSections.registerNest("Easy place", 200, (level, nest, b, viewer) -> {
             for (String line : EasyPlace.find(level, nest).explain(level)) {
@@ -993,6 +1038,25 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             if (unreachable) {
                 ground.warn();
             }
+        }
+    }
+
+    // The Lineage tab: what it is, where it comes from and every inherited stat (a new stat in LineageStats shows
+    // here by itself)
+    private void addLineageLines(GoheiReport.Builder b, Player player) {
+        Lineage lineage = this.getLineage();
+        YukkuriType type = this.getYukkuriType();
+        b.add("Species", capitalize(type.getName()) + (type.parent() != null
+                ? ", a subspecies of " + capitalize(type.parent().getName()) : ""));
+        StringBuilder mix = new StringBuilder();
+        lineage.ancestry().entrySet().stream().sorted((x, y) -> Float.compare(y.getValue(), x.getValue()))
+                .forEach(entry -> mix.append(mix.isEmpty() ? "" : ", ").append(capitalize(entry.getKey().getName()))
+                        .append(" ").append(Math.round(entry.getValue() * 100)).append("%"));
+        b.add("Paste from", mix.toString());
+        b.add("Generation", lineage.generation() == 0 ? "founder (born in the wild)" : String.valueOf(lineage.generation()));
+        for (LineageStat stat : LineageStats.all()) {
+            float value = lineage.get(stat);
+            b.add(stat.name(), stat.describe(value)).bar(Math.round(stat.fraction(value) * 100));
         }
     }
 
@@ -2192,6 +2256,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         mother.litterSize = rollLitterSize(this.random);
         mother.pregnancyPartnerType = father.getYukkuriType();
         mother.pregnancyPartnerEyes = father.getEyeSet();
+        mother.pregnancyPartnerLineage = father.getLineage();
+        mother.pregnancyPartnerId = father.getUUID();
 
         mother.hunger = Math.max(0, mother.hunger - BREEDING_COST_BASE);
         father.hunger = Math.max(0, father.hunger - BREEDING_COST_BASE);
@@ -2229,12 +2295,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         BlockPos at = this.nestPos != null ? this.nestPos : this.blockPosition();
         YukkuriType otherType = this.pregnancyPartnerType != null ? this.pregnancyPartnerType : this.getYukkuriType();
         EyeSet otherEyes = this.pregnancyPartnerEyes != null ? this.pregnancyPartnerEyes : this.getEyeSet();
+        Lineage.Parent mother = new Lineage.Parent(this.getUUID(), this.getYukkuriType(), this.getLineage());
+        Lineage.Parent father = new Lineage.Parent(this.pregnancyPartnerId, otherType,
+                this.pregnancyPartnerLineage != null ? this.pregnancyPartnerLineage : this.getLineage());
         int litter = Math.max(1, this.litterSize);
         long litterTag = level.getGameTime();
 
         for (int i = 0; i < litter; i++) {
-            YukkuriEntity baby = this.createBaby(level, this.getYukkuriType(), otherType,
-                    this.getEyeSet(), otherEyes, this.nestPos);
+            YukkuriEntity baby = this.createBaby(level, mother, father, this.getEyeSet(), otherEyes, this.nestPos);
             if (baby != null) {
                 baby.litterId = litterTag;
                 baby.moveTo(at.getX() + 0.5 + (this.random.nextDouble() - 0.5) * 0.8, at.getY(),
@@ -2248,22 +2316,26 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.litterSize = 0;
         this.pregnancyPartnerType = null;
         this.pregnancyPartnerEyes = null;
+        this.pregnancyPartnerLineage = null;
+        this.pregnancyPartnerId = null;
         this.gestationTicks = 0;
         this.postpartumTicks = POSTPARTUM_TICKS;
         level.broadcastEntityEvent(this, (byte) 18);
         this.playSound(SoundEvents.SLIME_SQUISH, 1.0f, 1.0f);
     }
 
-    // A baby with one parent's type or the other's, born at (and remembering) the given nest
+    // A baby of the two parents: a kind from one of them (or their hybrid), stats blended from both (see Lineage),
+    // born at (and remembering) the given nest
     @Nullable
-    private YukkuriEntity createBaby(ServerLevel level, YukkuriType typeA, YukkuriType typeB,
+    private YukkuriEntity createBaby(ServerLevel level, Lineage.Parent parentA, Lineage.Parent parentB,
                                      EyeSet eyesA, EyeSet eyesB, @Nullable BlockPos home) {
         YukkuriEntity baby = ModEntities.YUKKURI.create(level);
         if (baby == null) {
             return null;
         }
         baby.setBaby(true);
-        baby.setYukkuriType(this.random.nextBoolean() ? typeA : typeB);
+        baby.setYukkuriType(YukkuriType.offspring(parentA.species(), parentB.species(), this.random));
+        baby.lineage = Lineage.inherit(parentA, parentB, this.random);
         // One parent's eyes, with a small chance of a random look (a mutation)
         baby.setEyeSet(this.random.nextFloat() < EYE_MUTATION_CHANCE
                 ? EyeSet.random(this.random)
@@ -3222,12 +3294,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     @Override
     public AgeableMob getBreedOffspring(ServerLevel level, AgeableMob otherParent) {
         // Used when a baby is made without a pregnancy (a spawn egg used on an adult)
-        YukkuriType otherType = otherParent instanceof YukkuriEntity other
-                ? other.getYukkuriType() : this.getYukkuriType();
-        EyeSet otherEyes = otherParent instanceof YukkuriEntity other
-                ? other.getEyeSet() : this.getEyeSet();
-        return this.createBaby(level, this.getYukkuriType(), otherType,
-                this.getEyeSet(), otherEyes, this.nestPos);
+        YukkuriEntity partner = otherParent instanceof YukkuriEntity other ? other : this;
+        return this.createBaby(level,
+                new Lineage.Parent(this.getUUID(), this.getYukkuriType(), this.getLineage()),
+                new Lineage.Parent(partner.getUUID(), partner.getYukkuriType(), partner.getLineage()),
+                this.getEyeSet(), partner.getEyeSet(), this.nestPos);
     }
 
     // How fast the walk animation must be before the hop plays (raise it if they hop while standing still)

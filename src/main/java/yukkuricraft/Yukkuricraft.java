@@ -1,13 +1,14 @@
 package yukkuricraft;
 
 import net.fabricmc.api.ModInitializer;
-import yukkuricraft.block.ModBlocks;
-import yukkuricraft.entity.ModEntities;
-import yukkuricraft.entity.NestUpkeep;
-import yukkuricraft.item.ModCreativeTabs;
-import yukkuricraft.item.ModItems;
+import yukkuricraft.registry.ModBlocks;
+import yukkuricraft.registry.ModEntities;
+import yukkuricraft.nest.NestUpkeep;
+import yukkuricraft.registry.ModCreativeTabs;
+import yukkuricraft.registry.ModItems;
 import yukkuricraft.network.GoheiActionPayload;
 import yukkuricraft.network.GoheiReportPayload;
+import yukkuricraft.registry.ModSounds;
 
 public class Yukkuricraft implements ModInitializer {
     public static final String MOD_ID = "yukkuricraft";
