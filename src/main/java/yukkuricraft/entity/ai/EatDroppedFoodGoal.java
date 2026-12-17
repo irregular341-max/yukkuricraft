@@ -50,9 +50,9 @@ public class EatDroppedFoodGoal extends Goal {
         if (mob.isRainyWeather()) {
             return false;
         }
-        // Food only counts when hungry, and not when it already has some to take home (StoreFoodGoal goes first);
+        // Food only counts when hungry (or comfort-eating), and not when it already has some to take home (StoreFoodGoal goes first);
         // sweets always count
-        boolean wantsFood = mob.isHungry() && !(mob.isCarryingFood() && mob.prefersMunchAtHome());
+        boolean wantsFood = mob.wantsFood() && !(mob.isCarryingFood() && mob.prefersMunchAtHome());
 
         // hasPickUpDelay: wait until a thrown item has landed instead of chasing it through the air
         List<ItemEntity> food = mob.level().getEntitiesOfClass(
@@ -77,7 +77,7 @@ public class EatDroppedFoodGoal extends Goal {
     @Override
     public boolean canContinueToUse() {
         return target != null && target.isAlive() && !mob.isRainyWeather() && chaseTicks < GIVE_UP_TICKS
-                && (mob.isHungry() || mob.isSweet(target.getItem()));
+                && (mob.wantsFood() || mob.isSweet(target.getItem()));
     }
 
     // Is it going after a sweet right now? (the gohei shows that as "Sweet-sweet")

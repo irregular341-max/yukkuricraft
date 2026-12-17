@@ -32,6 +32,13 @@ public final class EasyModifiers {
 
     private static final Map<String, Def> BY_ID = new LinkedHashMap<>();
 
+    // Eating. Bigger meals feel better (the strength scales with the hunger filled), and it only refreshes, so eating
+    // again and again can't pile up. While one is running it doesn't comfort-eat either (see YukkuriEntity.canOvereat).
+    public static final Def ATE = register("ate", "Munch-munch", 6, 45, false);
+
+    // Eating something sweet: a bigger lift for longer, scaled by how sweet it was
+    public static final Def ATE_SWEET = register("ate_sweet", "Sweet-sweet", 15, 90, false);
+
     // Something with a body attacked it (starving and the rain don't count: they are conditions already)
     public static final Def ATTACKED = register("attacked", "Was attacked", -10, 60, true);
 

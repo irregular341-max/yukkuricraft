@@ -133,6 +133,16 @@ public final class EasyMeter {
         return before - active.size();
     }
 
+    // Is this modifier running right now?
+    public boolean isRunning(EasyModifiers.Def def) {
+        for (Active modifier : active) {
+            if (modifier.def == def) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public int uneasyCount() {
         int count = 0;
         for (Active modifier : active) {

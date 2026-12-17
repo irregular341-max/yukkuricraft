@@ -1,6 +1,5 @@
 package yukkuricraft.entity;
 
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -46,7 +45,6 @@ import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -91,40 +89,42 @@ import yukkuricraft.Yukkuricraft;
 import yukkuricraft.easy.EasyMeter;
 import yukkuricraft.easy.EasyModifiers;
 import yukkuricraft.entity.ai.BuildNestGoal;
-import yukkuricraft.entity.ai.DisperseGoal;
-import yukkuricraft.lineage.Lineage;
-import yukkuricraft.lineage.LineageStat;
-import yukkuricraft.lineage.LineageStats;
-import yukkuricraft.network.GoheiReport;
-import yukkuricraft.network.GoheiReport.Entry;
-import yukkuricraft.network.GoheiReportPayload;
-import yukkuricraft.entity.ai.FeedYoungGoal;
-import yukkuricraft.entity.ai.FollowCompanionGoal;
+import yukkuricraft.food.FoodValue;
+import yukkuricraft.food.YukkuriFoods;
 import yukkuricraft.entity.ai.CollectFoodGoal;
+import yukkuricraft.entity.ai.DisperseGoal;
 import yukkuricraft.entity.ai.EatBlocksGoal;
+import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.EatStashGoal;
 import yukkuricraft.entity.ai.ExploreForFoodGoal;
+import yukkuricraft.entity.ai.FeedYoungGoal;
+import yukkuricraft.entity.ai.FollowCompanionGoal;
 import yukkuricraft.entity.ai.GoHomeGoal;
 import yukkuricraft.entity.ai.GoToNestGoal;
 import yukkuricraft.entity.ai.LeaveWaterGoal;
 import yukkuricraft.entity.ai.RevisitFoodGoal;
-import yukkuricraft.entity.ai.StoreFoodGoal;
-import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
-import yukkuricraft.registry.ModSounds;
-import yukkuricraft.gohei.GoheiItem;
-import yukkuricraft.registry.ModItems;
-import yukkuricraft.gohei.TraceMode;
-import yukkuricraft.registry.ModEntities;
+import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.gohei.GoheiButtons;
+import yukkuricraft.gohei.GoheiItem;
 import yukkuricraft.gohei.GoheiSections;
-import yukkuricraft.nest.EasyPlace;
-import yukkuricraft.nest.NestQuality;
-import yukkuricraft.nest.NestStash;
+import yukkuricraft.gohei.TraceMode;
+import yukkuricraft.lineage.Lineage;
+import yukkuricraft.lineage.LineageStat;
+import yukkuricraft.lineage.LineageStats;
 import yukkuricraft.map.Abundance;
 import yukkuricraft.map.ExploredMap;
 import yukkuricraft.map.FoodSite;
 import yukkuricraft.map.WaypointMap;
+import yukkuricraft.nest.EasyPlace;
+import yukkuricraft.nest.NestQuality;
+import yukkuricraft.nest.NestStash;
+import yukkuricraft.network.GoheiReport;
+import yukkuricraft.network.GoheiReportPayload;
+import yukkuricraft.registry.ModEntities;
+import yukkuricraft.registry.ModItems;
+import yukkuricraft.registry.ModSounds;
+import yukkuricraft.network.GoheiReport.Entry;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
@@ -642,6 +642,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Starts a timed modifier on its easy target (see EasyModifiers). Server only.
+    @SuppressWarnings("unused") // used by the features that build on the easy meter
     public void addEasyModifier(EasyModifiers.Def modifier) {
         this.addEasyModifier(modifier, 1.0f);
     }
@@ -659,6 +660,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Forgets its uneasy memories (what pooping will do). Returns how many.
+    @SuppressWarnings("unused") // used by the features that build on the easy meter
     public int clearUneasyMemories() {
         return this.easyMeter.clearUneasy();
     }
@@ -694,6 +696,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             b.add("Pulling it down", worst.label()).warn();
         }
         b.add("Baseline", String.valueOf(Math.round(this.getStat(LineageStats.EASY_BASELINE))));
+        b.add("Comfort eats below", String.valueOf(Math.round(this.getStat(LineageStats.OVEREATING_THRESHOLD))));
+        if (this.canOvereat()) {
+            b.add("Wants comfort food", "yes").warn();
+        }
         for (EasyMeter.Term term : this.easyMeter.terms()) {
             int points = Math.round(term.points());
             b.add(term.label(), (points > 0 ? "+" : "") + points).level(
@@ -1656,20 +1662,33 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return this.hunger < MAX_HUNGER;
     }
 
-    // How many hunger points an item restores: food uses its nutrition, tagged plants give 1, anything else 0
+    // How many hunger points an item restores (see YukkuriFoods for what each food is worth)
     public static int hungerValue(ItemStack stack) {
-        if (stack.is(INEDIBLE)) {
-            return 0;
-        }
-        FoodProperties food = stack.get(DataComponents.FOOD);
-        if (food != null) {
-            return Math.max(1, food.nutrition());
-        }
-        return stack.is(EDIBLE) ? 1 : 0;
+        return YukkuriFoods.of(stack).hunger();
+    }
+
+    // Does it want food right now? Hungry, or (for an adult) so low on easy that it will eat anyway
+    public boolean wantsFood() {
+        return this.isHungry() || this.canOvereat();
+    }
+
+    // Comfort eating: a full adult whose easy has dropped below its lineage threshold eats anyway, just to feel better.
+    // The food is mostly wasted (the stomach is already full), which is the trouble with it. A meal or a treat lifts
+    // its easy for a while (EasyModifiers.ATE), and until that wears off it doesn't do it again.
+    public boolean canOvereat() {
+        return !this.isBaby() && this.hunger >= MAX_HUNGER
+                && this.getEasy() < Math.round(this.getStat(LineageStats.OVEREATING_THRESHOLD))
+                && !this.easyMeter.isRunning(EasyModifiers.ATE)
+                && !this.easyMeter.isRunning(EasyModifiers.ATE_SWEET);
+    }
+
+    // Is there more in the stash than the household needs for the day? Only then does it comfort-eat from it.
+    private boolean stashHasSurplus() {
+        return this.nestPos != null && !this.stashNeedsFood();
     }
 
     public boolean canEat(ItemStack stack) {
-        return this.isHungry() && hungerValue(stack) > 0;
+        return this.wantsFood() && hungerValue(stack) > 0;
     }
 
     // Sweets aren't food to a Yukkuri, they are a craving: eaten any time, even when full (see EatDroppedFoodGoal)
@@ -1679,10 +1698,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // Hunger points from a block: crops give 2, other edible plants 1, anything else 0
     public static int blockHungerValue(BlockState state) {
-        if (state.is(BlockTags.CROPS)) {
-            return 2;
-        }
-        return state.is(EDIBLE_BLOCKS) ? 1 : 0;
+        return YukkuriFoods.of(state).hunger();
     }
 
     public boolean canEatBlock(BlockState state) {
@@ -1692,17 +1708,23 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // Eating from the ground: fills hunger and nudges a baby's growth along.
     // Deliberately no healing and no love mode, so breeding still needs hand-feeding.
     public void eat(ItemStack stack) {
-        consume(hungerValue(stack));
+        consume(YukkuriFoods.of(stack));
     }
 
     // Same, for a block the Yukkuri just broke and ate
     public void eatBlock(BlockState state) {
-        consume(blockHungerValue(state));
+        consume(YukkuriFoods.of(state));
     }
 
-    private void consume(int value) {
-        this.hunger = Math.min(MAX_HUNGER, this.hunger + value);
+    // Eating fills the stomach and lifts its easy: a bigger meal more, something sweet more still
+    private void consume(FoodValue food) {
+        this.hunger = Math.min(MAX_HUNGER, this.hunger + food.hunger());
         this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+        if (food.sweetness() > 0) {
+            this.addEasyModifier(EasyModifiers.ATE_SWEET, Math.clamp(food.sweetness() / 15.0f, 0.5f, 2.0f));
+        } else {
+            this.addEasyModifier(EasyModifiers.ATE, Math.clamp(food.hunger() / 3.0f, 0.5f, 2.0f));
+        }
     }
 
     public boolean isFull() {
@@ -2137,7 +2159,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (this.isBaby()) {
             return this.orphaned;
         }
-        return stack.is(SWEETS) || this.canEatStash(); // (canEatStash already covers starving)
+        // (canEatStash already covers starving). A sad one eats from the stash only when there is plenty.
+        return stack.is(SWEETS) || this.canEatStash() || (this.canOvereat() && this.stashHasSurplus());
     }
 
     // The one test every stash lookup uses: something it can eat (or a sweet, which it can always eat) and may take
@@ -2173,7 +2196,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
         ItemStack carried = this.getMainHandItem();
         while (!carried.isEmpty() && hungerValue(carried) > 0
-                && (carried.is(SWEETS) || this.hunger < HAUL_EAT_HUNGER)) { // sweets: whenever it can, even when full
+                && (carried.is(SWEETS) || this.hunger < HAUL_EAT_HUNGER
+                || this.canOvereat())) { // sweets: whenever it can, even when full
             this.eatOneCarried(carried);
         }
     }
