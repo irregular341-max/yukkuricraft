@@ -19,7 +19,8 @@ import yukkuricraft.entity.YukkuriEntity;
 //           (player, yukkuri) -> yukkuri.lickClean(player));    // what the server does when it is pressed
 //
 // The server checks the player holds a gohei, is near the Yukkuri, and that the button is one it would have shown them,
-// then runs the action and sends the report again so the window shows the result. Buttons run in ascending order;
+// then runs the action and sends the report again so the window shows the result. Give a tab name (before the
+// condition) to show the button only while that tab is open, as the test buttons do on the Tests tab. Buttons run in ascending order;
 // the built-ins use 100 and 200. The id must be unique.
 public final class GoheiButtons {
     @FunctionalInterface
@@ -32,7 +33,9 @@ public final class GoheiButtons {
         boolean test(YukkuriEntity yukkuri, Player player);
     }
 
-    public record Button(String id, String label, String tooltip, int order, Condition shownWhen, Action action) {
+    // tab: the report tab the button belongs to, or "" for the row under every tab
+    public record Button(String id, String label, String tooltip, int order, String tab, Condition shownWhen,
+                         Action action) {
     }
 
     private static final Map<String, Button> BUTTONS = new LinkedHashMap<>();
@@ -41,10 +44,16 @@ public final class GoheiButtons {
     }
 
     public static void register(String id, String label, String tooltip, int order, Condition shownWhen, Action action) {
+        register(id, label, tooltip, order, "", shownWhen, action);
+    }
+
+    // A button that shows only while the named tab of the report is open (and only to those the condition allows)
+    public static void register(String id, String label, String tooltip, int order, String tab, Condition shownWhen,
+                                Action action) {
         if (BUTTONS.containsKey(id)) {
             throw new IllegalArgumentException("Gohei button already registered: " + id);
         }
-        BUTTONS.put(id, new Button(id, label, tooltip, order, shownWhen, action));
+        BUTTONS.put(id, new Button(id, label, tooltip, order, tab, shownWhen, action));
     }
 
     public static void register(String id, String label, String tooltip, int order, Action action) {

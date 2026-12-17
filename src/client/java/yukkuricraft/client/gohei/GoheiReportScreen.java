@@ -11,8 +11,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
-import yukkuricraft.network.GoheiActionPayload;
 import yukkuricraft.gohei.GoheiTheme;
+import yukkuricraft.network.GoheiActionPayload;
 import yukkuricraft.network.GoheiReport;
 
 import java.util.ArrayList;
@@ -74,6 +74,9 @@ public class GoheiReportScreen extends Screen {
     @Override
     protected void init() {
         panelWidth = Math.min(PANEL_WIDTH, width - 20);
+        if (lastTab >= report.tabs().size()) {
+            lastTab = 0;
+        }
         List<Button> buttons = makeButtons();
         int perRow = Math.max(1, (panelWidth + BUTTON_GAP) / (MIN_BUTTON_WIDTH + BUTTON_GAP));
         int rowCount = (buttons.size() + perRow - 1) / perRow;
@@ -106,6 +109,11 @@ public class GoheiReportScreen extends Screen {
         addThemeSwatch();
     }
 
+    // Is the tab with this name the one showing? (Only the full view has tabs.)
+    private boolean isTabOpen(String name) {
+        return showsTabs() && report.tabs().get(lastTab).name().equals(name);
+    }
+
     // Follow (it only changes this player's view), then the server's buttons (see GoheiButtons), then Full/Compact
     // and Done
     private List<Button> makeButtons() {
@@ -118,6 +126,9 @@ public class GoheiReportScreen extends Screen {
             for (GoheiReport.Button server : report.buttons()) {
                 if (server.id().equals(THEME_BUTTON)) {
                     continue; // a small swatch in the corner of the panel instead
+                }
+                if (!server.tab().isEmpty() && !isTabOpen(server.tab())) {
+                    continue; // belongs to a tab that isn't showing
                 }
                 buttons.add(Button.builder(Component.literal(server.label()), button -> ClientPlayNetworking.send(
                                 new GoheiActionPayload(server.id(), report.entityId())))

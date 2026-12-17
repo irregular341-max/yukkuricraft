@@ -39,12 +39,14 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs, List<Butto
                 Tab::new);
     }
 
-    // A button the window shows under the report (see GoheiButtons): pressing it sends the id back to the server
-    public record Button(String id, String label, String tooltip) {
+    // A button the window shows under the report (see GoheiButtons): pressing it sends the id back to the server.
+    // A button with a tab name is shown only while that tab is open (an empty one is always shown).
+    public record Button(String id, String label, String tooltip, String tab) {
         static final StreamCodec<ByteBuf, Button> CODEC = StreamCodec.composite(
                 ByteBufCodecs.STRING_UTF8, Button::id,
                 ByteBufCodecs.STRING_UTF8, Button::label,
                 ByteBufCodecs.STRING_UTF8, Button::tooltip,
+                ByteBufCodecs.STRING_UTF8, Button::tab,
                 Button::new);
     }
 
@@ -92,7 +94,12 @@ public record GoheiReport(String title, int entityId, List<Tab> tabs, List<Butto
         }
 
         public Builder button(String id, String label, String tooltip) {
-            buttons.add(new Button(id, label, tooltip));
+            return button(id, label, tooltip, "");
+        }
+
+        // A button that only shows while the named tab is open
+        public Builder button(String id, String label, String tooltip, String tab) {
+            buttons.add(new Button(id, label, tooltip, tab));
             return this;
         }
 

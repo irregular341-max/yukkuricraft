@@ -1,7 +1,9 @@
 package yukkuricraft.easy;
 
 import net.minecraft.core.BlockPos;
+import org.jetbrains.annotations.Nullable;
 import yukkuricraft.entity.YukkuriEntity;
+import yukkuricraft.nest.EasyPlace;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,6 +24,16 @@ public final class EasyConditions {
 
     private static final List<Condition> ALL = new ArrayList<>();
 
+    // (declared first: the conditions below use them)
+    private static final int QUALITY_NEUTRAL = 15; // a score this good is neither a joy nor a worry
+    private static final int QUALITY_DIVISOR = 2;
+    private static final int QUALITY_MIN = -8;
+    private static final int QUALITY_MAX = 10;     // a perfect plank room is 27, +8 for size, +2 for one entrance
+    private static final int OPEN_MALUS = 15;      // open space (no real room at all)
+    private static final int EXTRA_OPENING_MALUS = 5;
+    private static final double HOME_RADIUS = 8.0;
+    private static final double FAMILY_RADIUS = 10.0;
+
     // Empty at -30, neutral at about two thirds full, +15 when full
     public static final Condition STOMACH = register("stomach", "Stomach",
             y -> -30.0 + 45.0 * y.getFullness());
@@ -34,12 +46,31 @@ public final class EasyConditions {
     public static final Condition HOME = register("home", "At home",
             y -> isNearHome(y) ? 7.0 : 0.0);
 
+    // How good its easy place is (the room around its nest, see EasyPlace): a snug plank room is a joy, a bare
+    // burrow is about neutral, and a poor one is a worry. Counted while it is near home.
+    public static final Condition EASY_PLACE = register("easy_place", "Easy place quality", y -> {
+        EasyPlace place = nearbyHomePlace(y);
+        if (place == null || place.exits().isEmpty() && !place.tooOpen()) {
+            return 0.0; // no home near, or one nobody can get into (rated 0 for that, not for being poor)
+        }
+        return Math.clamp((place.score() - QUALITY_NEUTRAL) / QUALITY_DIVISOR, QUALITY_MIN, QUALITY_MAX);
+    });
+
+    // A malus when the home isn't walled in: open space, or more than one way in (every extra opening counts)
+    public static final Condition NOT_WALLED_IN = register("not_walled_in", "Not walled in", y -> {
+        EasyPlace place = nearbyHomePlace(y);
+        if (place == null) {
+            return 0.0;
+        }
+        if (place.tooOpen()) {
+            return -OPEN_MALUS;
+        }
+        return -Math.min(OPEN_MALUS, EXTRA_OPENING_MALUS * Math.max(0, place.exits().size() - 1));
+    });
+
     // Family close by: its mate and the others who share its nest, 5 each up to 10
     public static final Condition FAMILY = register("family", "Family nearby",
             y -> Math.min(10, 5 * countFamilyNear(y)));
-
-    private static final double HOME_RADIUS = 8.0;
-    private static final double FAMILY_RADIUS = 10.0;
 
     private EasyConditions() {
     }
@@ -52,6 +83,12 @@ public final class EasyConditions {
 
     public static List<Condition> all() {
         return Collections.unmodifiableList(ALL);
+    }
+
+    // The room around its home, if it is near it
+    @Nullable
+    private static EasyPlace nearbyHomePlace(YukkuriEntity yukkuri) {
+        return isNearHome(yukkuri) ? yukkuri.getHomePlace() : null;
     }
 
     private static boolean isNearHome(YukkuriEntity yukkuri) {

@@ -308,6 +308,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int EAT_CARRIED_INTERVAL = 20;         // a hungry Yukkuri checks its hands this often
     private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
     private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
+    private static final int HOME_PLACE_CACHE_TICKS = 100;
     private static final float TASTE_NOTICED = 0.1f;      // a taste weaker than this doesn't change its mood
     private static final float MAX_TASTE_STRENGTH = 3.0f;
     private static final float TASTE_TIE = 0.5f;          // foods this close in taste count as equally good
@@ -341,6 +342,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     private int hunger = MAX_HUNGER / 2;
     private final EasyMeter easyMeter = new EasyMeter();
+    @Nullable
+    private EasyPlace homePlace;                  // the room around its home, worked out now and then (see getHomePlace)
+    @Nullable
+    private BlockPos homePlaceFor;
+    private int homePlaceTick;
     private float tongueSpoilage;                 // 0 (tough) to 100 (spoiled): sweets spoil it, bitter food toughens it
 
     // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
@@ -636,6 +642,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     // ---- Test hooks (the gohei's test buttons use these, see GoheiTests) ----
 
+    public int uneasyMemoryCount() {
+        return this.easyMeter.uneasyCount();
+    }
+
     public void setHungerForTest(int value) {
         this.hunger = Math.clamp(value, 0, MAX_HUNGER);
     }
@@ -650,6 +660,23 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // ---- Easy ----
+
+    // The room around its home (its easy place), worked out at most every five seconds because it looks at a dozen
+    // blocks. Null if it has no home.
+    @Nullable
+    public EasyPlace getHomePlace() {
+        BlockPos home = this.getHomePos();
+        if (home == null || !(this.level() instanceof ServerLevel serverLevel)) {
+            return null;
+        }
+        if (this.homePlace == null || !home.equals(this.homePlaceFor)
+                || this.tickCount - this.homePlaceTick >= HOME_PLACE_CACHE_TICKS) {
+            this.homePlace = EasyPlace.find(serverLevel, home);
+            this.homePlaceFor = home.immutable();
+            this.homePlaceTick = this.tickCount;
+        }
+        return this.homePlace;
+    }
 
     // How full its stomach is, 0 to 1
     public float getFullness() {
@@ -713,11 +740,17 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private void addEasyLines(GoheiReport.Builder b, Player player) {
         int easy = this.getEasy();
         int target = this.getEasyTarget();
-        b.add("Easy", easy + "/100").bar(easy).level(easyLevel(easy));
+        // Only the low-easy lines are marked as warnings, since the compact view shows every warning. The Easy bar
+        // itself isn't one: the Status tab's (compact) bar is the one that gets the colour, so it isn't shown twice.
+        boolean low = easy <= 40;
+        b.add("Easy", easy + "/100").bar(easy);
         b.add("Heading to", target + (target > easy ? " (rising)" : target < easy ? " (falling)" : " (steady)"));
         EasyMeter.Term worst = this.easyMeter.worstTerm();
         if (worst != null) {
-            b.add("Pulling it down", worst.label()).warn();
+            Entry pulling = b.add("Pulling it down", worst.label());
+            if (low) {
+                pulling.warn();
+            }
         }
         b.add("Baseline", String.valueOf(Math.round(this.getStat(LineageStats.EASY_BASELINE))));
         b.add("Comfort eats below", String.valueOf(Math.round(this.getStat(LineageStats.OVEREATING_THRESHOLD))));
@@ -727,11 +760,11 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         for (EasyMeter.Term term : this.easyMeter.terms()) {
             int points = Math.round(term.points());
             b.add(term.label(), (points > 0 ? "+" : "") + points).level(
-                    points < 0 ? GoheiReport.WARN : GoheiReport.GOOD);
+                    points > 0 ? GoheiReport.GOOD : low && points < 0 ? GoheiReport.WARN : GoheiReport.NORMAL);
         }
         int uneasy = this.easyMeter.uneasyCount();
         if (uneasy > 0) {
-            b.add("Uneasy memories", String.valueOf(uneasy)).warn();
+            b.add("Uneasy memories", String.valueOf(uneasy));
         }
     }
 
@@ -1049,7 +1082,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId(), GoheiItem.themeOf(player).id());
         GoheiSections.build(this, b, player);
         for (GoheiButtons.Button button : GoheiButtons.visibleFor(this, player)) {
-            b.button(button.id(), button.label(), button.tooltip());
+            b.button(button.id(), button.label(), button.tooltip(), button.tab());
         }
         return b.build();
     }
