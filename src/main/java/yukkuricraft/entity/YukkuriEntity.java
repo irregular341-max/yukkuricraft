@@ -111,10 +111,20 @@ import yukkuricraft.entity.ai.RevisitFoodGoal;
 import yukkuricraft.entity.ai.StoreFoodGoal;
 import yukkuricraft.entity.ai.EatDroppedFoodGoal;
 import yukkuricraft.entity.ai.SeekShelterFromRainGoal;
-import yukkuricraft.ModSounds;
-import yukkuricraft.item.GoheiItem;
-import yukkuricraft.item.ModItems;
-import yukkuricraft.item.TraceMode;
+import yukkuricraft.registry.ModSounds;
+import yukkuricraft.gohei.GoheiItem;
+import yukkuricraft.registry.ModItems;
+import yukkuricraft.gohei.TraceMode;
+import yukkuricraft.registry.ModEntities;
+import yukkuricraft.gohei.GoheiButtons;
+import yukkuricraft.gohei.GoheiSections;
+import yukkuricraft.nest.EasyPlace;
+import yukkuricraft.nest.NestQuality;
+import yukkuricraft.nest.NestStash;
+import yukkuricraft.map.Abundance;
+import yukkuricraft.map.ExploredMap;
+import yukkuricraft.map.FoodSite;
+import yukkuricraft.map.WaypointMap;
 
 // Life stages: Pakokuri (newborn) -> Pkokuri (baby) -> Yukkuri (adult).
 // Babies start at age -24000 and count up to 0 (adult). At best pace the newborn stage takes 4 in-game days and the
