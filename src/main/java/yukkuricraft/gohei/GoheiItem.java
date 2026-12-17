@@ -20,12 +20,12 @@ import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
-import yukkuricraft.registry.ModBlocks;
-import yukkuricraft.registry.ModItems;
+import yukkuricraft.entity.YukkuriEntity;
 import yukkuricraft.nest.NestContainer;
 import yukkuricraft.nest.NestStash;
-import yukkuricraft.entity.YukkuriEntity;
 import yukkuricraft.network.GoheiReportPayload;
+import yukkuricraft.registry.ModBlocks;
+import yukkuricraft.registry.ModItems;
 
 
 // A shrine wand. What each click does is a rule registered with GoheiInteractions (the built-in rules are
@@ -77,6 +77,7 @@ public class GoheiItem extends Item {
                 (player, yukkuri) -> cycleMode(player));
         GoheiButtons.register("theme", "Theme", "Change the window's colours (Marisa, Reimu...)", 900,
                 (player, yukkuri) -> cycleTheme(player));
+        GoheiTests.register(); // creative mode only
     }
 
     private static void registerInteractions() {

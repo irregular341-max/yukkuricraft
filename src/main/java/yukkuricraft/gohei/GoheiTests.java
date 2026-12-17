@@ -1,0 +1,72 @@
+package yukkuricraft.gohei;
+
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import yukkuricraft.easy.EasyModifiers;
+import yukkuricraft.entity.YukkuriEntity;
+import yukkuricraft.food.FoodValue;
+import yukkuricraft.food.Taste;
+import yukkuricraft.food.YukkuriFoods;
+
+import java.util.Locale;
+
+// Buttons for trying the mood, food and tongue features without waiting for them to happen. They only show for
+// players in creative mode, and every one is registered here with GoheiButtons, so removing this class (and the call
+// in GoheiItem.registerButtons) removes them all.
+//
+// What to try:
+//   Gloom      easy drops to 0 and stays low for five minutes. A full Yukkuri then comfort-eats food it can reach.
+//   Joy        easy jumps to 100 (it settles back towards its target).
+//   Hungry     hunger 5.      Full: hunger 20.
+//   Cake       it eats a cake. The action bar shows how it tasted and what the tongue did.
+//   Grass      it eats a bit of grass: bitter, so it toughens the tongue (and tastes awful to a spoiled one).
+//   Tongue     cycles its tongue: tough (0), picky (50), spoiled (100).
+//   Clear      forgets its uneasy memories (what pooping will do).
+//   Reroll     new inherited stats, as if it were a new wild one: look at the Lineage tab and the likes.
+public final class GoheiTests {
+    private static final int FIRST_ORDER = 1000;
+
+    private GoheiTests() {
+    }
+
+    public static void register() {
+        add("t_gloom", "T: Gloom", "Easy to 0 and held low for five minutes", 0,
+                (player, y) -> y.shockEasy(-100.0f, EasyModifiers.TEST_GLOOM));
+        add("t_joy", "T: Joy", "Easy to 100", 1, (player, y) -> y.shockEasy(100.0f, null));
+        add("t_hungry", "T: Hungry", "Hunger to 5", 2, (player, y) -> y.setHungerForTest(5));
+        add("t_full", "T: Full", "Hunger to 20 (a full stomach: it can comfort-eat)", 3,
+                (player, y) -> y.setHungerForTest(20));
+        add("t_cake", "T: Cake", "It eats a cake: sweet, spoils the tongue", 4,
+                (player, y) -> feed(player, y, new ItemStack(Items.CAKE), "Cake"));
+        add("t_grass", "T: Grass", "It eats grass: bitter, toughens the tongue", 5,
+                (player, y) -> feed(player, y, new ItemStack(Items.SHORT_GRASS), "Grass"));
+        add("t_tongue", "T: Tongue", "Cycle its tongue: tough, picky, spoiled", 6, (player, y) -> {
+            float now = y.getTongueSpoilage();
+            y.setTongueSpoilage(now < 25.0f ? 50.0f : now < 75.0f ? 100.0f : 0.0f);
+        });
+        add("t_clear", "T: Clear", "Forget its uneasy memories (like pooping)", 7, (player, y) -> {
+            int cleared = y.clearUneasyMemories();
+            player.displayClientMessage(Component.literal("Cleared " + cleared + " uneasy memories"), true);
+        });
+        add("t_reroll", "T: Reroll", "New inherited stats, as a new wild one", 8, (player, y) -> y.rerollLineage());
+    }
+
+    private static void add(String id, String label, String tooltip, int index, GoheiButtons.Action action) {
+        GoheiButtons.register(id, label, tooltip, FIRST_ORDER + index,
+                (yukkuri, player) -> player.isCreative(), action);
+    }
+
+    // Feeds it one of these, and tells the player how it went (on the action bar)
+    private static void feed(ServerPlayer player, YukkuriEntity yukkuri, ItemStack stack, String name) {
+        FoodValue food = YukkuriFoods.of(stack);
+        float taste = Taste.judge(yukkuri, food);
+        float tongueBefore = yukkuri.getTongueSpoilage();
+        int hungerBefore = yukkuri.getHunger();
+        yukkuri.eat(stack);
+        player.displayClientMessage(Component.literal(String.format(Locale.ROOT,
+                "%s: taste %+.1f, tongue %.0f -> %.0f, hunger %d -> %d",
+                name, taste, tongueBefore, yukkuri.getTongueSpoilage(), hungerBefore, yukkuri.getHunger())), true);
+    }
+}

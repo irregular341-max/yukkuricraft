@@ -39,6 +39,14 @@ public final class EasyModifiers {
     // Eating something sweet: a bigger lift for longer, scaled by how sweet it was
     public static final Def ATE_SWEET = register("ate_sweet", "Sweet-sweet", 15, 90, false);
 
+    // How the food tasted to this Yukkuri in particular (see Taste.judge). The value is per point of taste, so the
+    // strength is how good (or bad) the taste was. A bad taste is an uneasy memory.
+    public static final Def TASTY = register("tasty", "Tasted good", 8, 60, false);
+    public static final Def NASTY = register("nasty", "Tasted awful", -8, 60, true);
+
+    // For the gohei's test buttons (see GoheiTests): a long, deep gloom, so low easy lasts long enough to test with
+    public static final Def TEST_GLOOM = register("test_gloom", "Test gloom", -60, 300, true);
+
     // Something with a body attacked it (starving and the rain don't count: they are conditions already)
     public static final Def ATTACKED = register("attacked", "Was attacked", -10, 60, true);
 

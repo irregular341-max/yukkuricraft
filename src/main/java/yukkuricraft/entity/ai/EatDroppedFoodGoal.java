@@ -65,11 +65,11 @@ public class EatDroppedFoodGoal extends Goal {
         if (food.isEmpty()) {
             return false;
         }
-        // Sweets first, then whatever else is closest
+        // Sweets first, then whatever else is closest (of the ones it likes best)
         List<ItemEntity> sweets = food.stream().filter(item -> mob.isSweet(item.getItem())).toList();
-        this.target = sweets.isEmpty() ? null : mob.nearestReachable(sweets, 1);
+        this.target = sweets.isEmpty() ? null : mob.nearestReachable(mob.tastiest(sweets), 1);
         if (this.target == null) {
-            this.target = mob.nearestReachable(food, 1);
+            this.target = mob.nearestReachable(mob.tastiest(food), 1);
         }
         return this.target != null;
     }

@@ -89,7 +89,9 @@ import yukkuricraft.Yukkuricraft;
 import yukkuricraft.easy.EasyMeter;
 import yukkuricraft.easy.EasyModifiers;
 import yukkuricraft.entity.ai.BuildNestGoal;
+import yukkuricraft.food.Flavor;
 import yukkuricraft.food.FoodValue;
+import yukkuricraft.food.Taste;
 import yukkuricraft.food.YukkuriFoods;
 import yukkuricraft.entity.ai.CollectFoodGoal;
 import yukkuricraft.entity.ai.DisperseGoal;
@@ -306,6 +308,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private static final int EAT_CARRIED_INTERVAL = 20;         // a hungry Yukkuri checks its hands this often
     private static final int INVITE_TICKS = 1200;               // a partner has a minute to take up an invitation
     private static final double INVITE_RANGE_SQR = 576.0;        // ...if it is within 24 blocks to hear it
+    private static final float TASTE_NOTICED = 0.1f;      // a taste weaker than this doesn't change its mood
+    private static final float MAX_TASTE_STRENGTH = 3.0f;
+    private static final float TASTE_TIE = 0.5f;          // foods this close in taste count as equally good
     private static final int HUNGER_WARN = 8;                  // the gohei colours hunger at or below this yellow
     private static final int HUNGER_BAD = 3;                   // and at or below this red
     private static final int MAX_GROUNDS_SHOWN = 5;             // the gohei lists this many hunting grounds
@@ -336,6 +341,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
 
     private int hunger = MAX_HUNGER / 2;
     private final EasyMeter easyMeter = new EasyMeter();
+    private float tongueSpoilage;                 // 0 (tough) to 100 (spoiled): sweets spoil it, bitter food toughens it
 
     // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
     @Nullable
@@ -493,6 +499,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.put("Lineage", this.getLineage().save());
         tag.putInt("Hunger", this.hunger);
         tag.put("Easy", this.easyMeter.save());
+        tag.putFloat("TongueSpoilage", this.tongueSpoilage);
         tag.putBoolean("Hunter", this.bornHunter);
         tag.putBoolean("Wife", this.wife);
         if (this.companionId != null) {
@@ -606,6 +613,9 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         if (tag.contains("Hunger")) {
             this.hunger = Math.clamp(tag.getInt("Hunger"), 0, MAX_HUNGER);
         }
+        if (tag.contains("TongueSpoilage")) {
+            this.tongueSpoilage = Math.clamp(tag.getFloat("TongueSpoilage"), 0.0f, Taste.MAX_SPOILAGE);
+        }
         if (tag.contains("Easy")) {
             this.easyMeter.load(tag.getCompound("Easy")); // an older one without it settles on its first update
             this.syncEasy();
@@ -622,6 +632,21 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.lineage = Lineage.founder(this.getYukkuriType(), level.getRandom());
         this.putOnAccessory();
         return data;
+    }
+
+    // ---- Test hooks (the gohei's test buttons use these, see GoheiTests) ----
+
+    public void setHungerForTest(int value) {
+        this.hunger = Math.clamp(value, 0, MAX_HUNGER);
+    }
+
+    public void setTongueSpoilage(float value) {
+        this.tongueSpoilage = Math.clamp(value, 0.0f, Taste.MAX_SPOILAGE);
+    }
+
+    // Starts its inherited stats over, as if it were a new wild one of its kind
+    public void rerollLineage() {
+        this.lineage = Lineage.founder(this.getYukkuriType(), this.random);
     }
 
     // ---- Easy ----
@@ -660,7 +685,6 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Forgets its uneasy memories (what pooping will do). Returns how many.
-    @SuppressWarnings("unused") // used by the features that build on the easy meter
     public int clearUneasyMemories() {
         return this.easyMeter.clearUneasy();
     }
@@ -1024,7 +1048,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         GoheiReport.Builder b = GoheiReport.builder(capitalize(this.getYukkuriType().getName()) + " "
                 + this.getStage().label + ", " + this.getEyeSet().getName(), this.getId(), GoheiItem.themeOf(player).id());
         GoheiSections.build(this, b, player);
-        for (GoheiButtons.Button button : GoheiButtons.visibleFor(this)) {
+        for (GoheiButtons.Button button : GoheiButtons.visibleFor(this, player)) {
             b.button(button.id(), button.label(), button.tooltip());
         }
         return b.build();
@@ -1037,6 +1061,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         GoheiSections.register("Family", 200, YukkuriEntity::addFamilyLines);
         GoheiSections.register("Nest", 300, YukkuriEntity::addOwnNestLines);
         GoheiSections.register("Food", 400, YukkuriEntity::addFoodLines);
+        GoheiSections.register("Food", 450, YukkuriEntity::addTasteLines);
         GoheiSections.register("Map", 500, YukkuriEntity::addMapLines);
         GoheiSections.register("Lineage", 600, YukkuriEntity::addLineageLines);
         GoheiSections.registerNest("Nest", 100, (level, nest, b, viewer) -> addNestLines(b, level, nest, viewer));
@@ -1124,6 +1149,30 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             addNestLines(b, level, this.nestPos, player);
         } else {
             b.add("Nest", "none (" + this.whyNoNest() + ")").warn().compact();
+        }
+    }
+
+    // Its tongue, and what it likes and dislikes (kinds it is lukewarm about aren't listed)
+    private void addTasteLines(GoheiReport.Builder b, Player player) {
+        int spoilage = Math.round(this.tongueSpoilage);
+        b.add("Tongue", Taste.describe(this.tongueSpoilage) + " (" + spoilage + "/100)").bar(spoilage)
+                .level(spoilage >= 70 ? GoheiReport.WARN : GoheiReport.NORMAL);
+        List<String> likes = new ArrayList<>();
+        List<String> dislikes = new ArrayList<>();
+        sortTaste(LineageStats.LIKES_SWEET, "sweets", likes, dislikes);
+        for (Flavor flavor : Flavor.values()) {
+            sortTaste(flavor.preference(), flavor.label(), likes, dislikes);
+        }
+        b.add("Likes", likes.isEmpty() ? "nothing in particular" : String.join(", ", likes));
+        b.add("Dislikes", dislikes.isEmpty() ? "nothing in particular" : String.join(", ", dislikes));
+    }
+
+    private void sortTaste(LineageStat stat, String name, List<String> likes, List<String> dislikes) {
+        float liking = this.getStat(stat);
+        if (liking >= 0.3f) {
+            likes.add(name);
+        } else if (liking <= -0.3f) {
+            dislikes.add(name);
         }
     }
 
@@ -1667,6 +1716,38 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         return YukkuriFoods.of(stack).hunger();
     }
 
+    // The tongue: 0 (tough) to 100 (spoiled). Sweets spoil it, bitter food toughens it back.
+    public float getTongueSpoilage() {
+        return this.tongueSpoilage;
+    }
+
+    // How easily it is won over by sweets: 1.0 for a tough tongue up to 1.5 for a spoiled one (the human-fear design
+    // uses this to scale how much a sweet calms it)
+    public float getTongueFactor() {
+        return 1.0f + this.tongueSpoilage / (2.0f * Taste.MAX_SPOILAGE);
+    }
+
+    // Of these dropped items, the ones that taste best to it (within a small margin of the best). It goes for those
+    // first, then takes the closest of them.
+    public List<ItemEntity> tastiest(List<ItemEntity> items) {
+        if (items.size() < 2) {
+            return items;
+        }
+        float[] scores = new float[items.size()];
+        float best = -Float.MAX_VALUE;
+        for (int i = 0; i < scores.length; i++) {
+            scores[i] = Taste.judge(this, YukkuriFoods.of(items.get(i).getItem()));
+            best = Math.max(best, scores[i]);
+        }
+        List<ItemEntity> picks = new ArrayList<>();
+        for (int i = 0; i < scores.length; i++) {
+            if (scores[i] >= best - TASTE_TIE) {
+                picks.add(items.get(i));
+            }
+        }
+        return picks;
+    }
+
     // Does it want food right now? Hungry, or (for an adult) so low on easy that it will eat anyway
     public boolean wantsFood() {
         return this.isHungry() || this.canOvereat();
@@ -1720,6 +1801,14 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private void consume(FoodValue food) {
         this.hunger = Math.min(MAX_HUNGER, this.hunger + food.hunger());
         this.playSound(SoundEvents.GENERIC_EAT, 1.0f, 1.0f);
+        float taste = Taste.judge(this, food); // judged by the tongue it has now, before this bite changes it
+        this.tongueSpoilage = Math.clamp(this.tongueSpoilage + Taste.spoilageChange(food, this.isBaby()),
+                0.0f, Taste.MAX_SPOILAGE);
+        if (taste >= TASTE_NOTICED) {
+            this.addEasyModifier(EasyModifiers.TASTY, Math.min(taste, MAX_TASTE_STRENGTH));
+        } else if (taste <= -TASTE_NOTICED) {
+            this.addEasyModifier(EasyModifiers.NASTY, Math.min(-taste, MAX_TASTE_STRENGTH));
+        }
         if (food.sweetness() > 0) {
             this.addEasyModifier(EasyModifiers.ATE_SWEET, Math.clamp(food.sweetness() / 15.0f, 0.5f, 2.0f));
         } else {

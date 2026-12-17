@@ -54,6 +54,19 @@ public final class LineageStats {
     public static final LineageStat OVEREATING_THRESHOLD = register("overeating_threshold", "Overeating threshold",
             5.0f, 60.0f, 30.0f, 3.0f, 0, "restrained", "average", "gluttonous");
 
+    // What it likes to eat, from -1 (dislikes) to 1 (loves). Inherited, so a herd's taste runs in the family.
+    // A Yukkuri likes sweetness in general (the sweet tooth), and each kind of food (see Flavor) on its own.
+    public static final LineageStat LIKES_SWEET = register("likes_sweet", "Sweet tooth",
+            -1.0f, 1.0f, 0.5f, 0.2f, 2, "dislikes", "neutral", "loves");
+    public static final LineageStat LIKES_FRUIT = register("likes_fruit", "Fruit",
+            -1.0f, 1.0f, 0.0f, 0.2f, 2, "dislikes", "neutral", "loves");
+    public static final LineageStat LIKES_GRAIN = register("likes_grain", "Bread and grain",
+            -1.0f, 1.0f, 0.0f, 0.2f, 2, "dislikes", "neutral", "loves");
+    public static final LineageStat LIKES_VEGETABLE = register("likes_vegetable", "Vegetables",
+            -1.0f, 1.0f, 0.0f, 0.2f, 2, "dislikes", "neutral", "loves");
+    public static final LineageStat LIKES_GRASS = register("likes_grass", "Grass and plants",
+            -1.0f, 1.0f, 0.0f, 0.2f, 2, "dislikes", "neutral", "loves");
+
     private LineageStats() {
     }
 

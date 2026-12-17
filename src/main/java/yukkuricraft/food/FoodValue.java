@@ -1,10 +1,19 @@
 package yukkuricraft.food;
 
-// What eating one thing does for a Yukkuri: how much hunger it fills (the bar is 0 to 20) and how sweet it is (0 for
-// anything plain; a cake slice is about 30). Sweetness is what pleases it and what wins back a scared one. Later food
-// features (flavors, tongue spoilage) add their numbers here.
-public record FoodValue(int hunger, int sweetness) {
+import org.jetbrains.annotations.Nullable;
+
+// What eating one thing does for a Yukkuri: how much hunger it fills (the bar is 0 to 20), how sweet it is (0 for
+// anything plain; a cake slice is about 30), how bitter it is (0 for most things; about 4 for grass) and what kind
+// of food it is, if it is one that can be liked or disliked (see Flavor).
+//
+// Sweetness and bitterness are what spoil or toughen a tongue, and what it likes or hates (see Taste).
+public record FoodValue(int hunger, int sweetness, int bitterness, @Nullable Flavor flavor) {
     public static final FoodValue NONE = new FoodValue(0, 0);
+
+    // A food with no particular taste beyond its sweetness
+    public FoodValue(int hunger, int sweetness) {
+        this(hunger, sweetness, 0, null);
+    }
 
     public boolean isFood() {
         return this.hunger > 0;
