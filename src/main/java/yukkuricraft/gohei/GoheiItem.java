@@ -21,6 +21,7 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import yukkuricraft.entity.YukkuriEntity;
+import yukkuricraft.food.GrassQuality;
 import yukkuricraft.nest.NestContainer;
 import yukkuricraft.nest.NestStash;
 import yukkuricraft.network.GoheiReportPayload;
@@ -36,6 +37,7 @@ import yukkuricraft.registry.ModItems;
 //  - Left-click a Yukkuri: it forgets everything it has learned about the world (and isn't hurt).
 //  - Right-click a nest (the nest block, or a carpet a Yukkuri lives on): open it like a chest (nine slots) to see
 //    and change its food stash. Sneak + right-click instead opens the nest's report.
+//  - Sneak + right-click grass: how soft it is (see GrassQuality).
 //  - Right-click any other block: scan for nests within about 32 blocks (see NestScan).
 //  - Sneak + right-click in the air: change what the path particles show (see TraceMode).
 // The window's buttons are GoheiButtons.
@@ -132,6 +134,18 @@ public class GoheiItem extends Item {
                         (id, inventory, who) -> new ChestMenu(MenuType.GENERIC_9x1, id, inventory, new NestContainer(level, pos), 1),
                         Component.translatable("container.yukkuricraft.nest")));
             }
+            return true;
+        });
+        // Sneak + right-click on grass: how soft it is, and what a Yukkuri would get from it (see GrassQuality)
+        GoheiInteractions.register(GoheiInteractions.Kind.USE_ON_BLOCK, 150, click -> {
+            ServerLevel level = click.player().serverLevel();
+            BlockPos pos = click.pos();
+            GrassQuality.Report report = pos != null && click.sneaking() ? GrassQuality.inspect(level, pos) : null;
+            if (report == null) {
+                return false;
+            }
+            click.player().displayClientMessage(Component.literal(report.describe()), true);
+            click.player().sendSystemMessage(Component.literal(report.breakdown()));
             return true;
         });
         // Anything else: scan for nests nearby (last, so every other rule gets the click first)

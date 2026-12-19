@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 import yukkuricraft.entity.YukkuriEntity;
+import yukkuricraft.registry.ModItems;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -60,6 +61,10 @@ public final class YukkuriFoods {
         register(Items.CARROT, 3, 0, 0, Flavor.VEGETABLE);
         register(Items.POTATO, 1, 0, 0, Flavor.VEGETABLE);
         register(Items.BEETROOT, 1, 0, 0, Flavor.VEGETABLE);
+        // The grass a Yukkuri breaks (see GrassQuality): soft is sweet, firm is plain, hard is bitter
+        register(ModItems.SOFT_GRASS, 1, 6, 0, Flavor.GRASS);
+        register(ModItems.FIRM_GRASS, 1, 0, 2, Flavor.GRASS);
+        register(ModItems.HARD_GRASS, 1, 0, 6, Flavor.GRASS);
         // Grass is bitter, and eating it toughens a tongue
         register(Items.SHORT_GRASS, 1, 0, GRASS_BITTERNESS, Flavor.GRASS);
         register(Items.TALL_GRASS, 1, 0, GRASS_BITTERNESS, Flavor.GRASS);

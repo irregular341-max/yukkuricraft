@@ -4,10 +4,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import yukkuricraft.entity.YukkuriEntity;
-import yukkuricraft.registry.ModItems;
+import yukkuricraft.food.GrassQuality;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -18,7 +19,8 @@ import java.util.List;
 //  EAT (forage = false): a hungry Yukkuri walks to a nearby edible plant block (grass, flowers, crops,
 //      sugar cane...), breaks it without dropping anything, and eats it. See YukkuriEntity.blockHungerValue.
 //  FORAGE (forage = true): a well-fed adult with a nest harvests ripe crops, flowers and sugar cane, so they
-//      drop as items, and picks grass as grass dango, which it keeps in hand. CollectFoodGoal then carries those to the nest stash. See YukkuriEntity.isForageable.
+//      drop as items, and breaks grass so it drops soft, firm and hard grass (see GrassQuality). CollectFoodGoal then
+//      carries those to the nest stash. See YukkuriEntity.isForageable.
 @SuppressWarnings("resource") // Level needs no closing
 public class EatBlocksGoal extends Goal {
     // Set to true to print what the goal is doing to the console while you test, false when it works
@@ -48,7 +50,7 @@ public class EatBlocksGoal extends Goal {
         if (mob.shouldStayHome()) {
             return false; // stay put while it rains, or at night
         }
-        return forage ? (mob.wantsToStockUp() && (!mob.isCarryingFood() || mob.canCarryMoreDango())) : mob.isHungry();
+        return forage ? (mob.wantsToStockUp() && !mob.isCarryingFood()) : mob.isHungry();
     }
 
     @Override
@@ -121,9 +123,14 @@ public class EatBlocksGoal extends Goal {
 
         if (forage) {
             if (YukkuriEntity.isGrass(state)) {
-                // Grass is picked as grass dango, kept in hand and carried to the nest for the little ones
+                // Grass drops several items, soft, firm or hard by how soft that patch is (see GrassQuality). They
+                // lie where it grew, and CollectFoodGoal carries them to the nest like any other food.
+                BlockPos base = GrassQuality.base(level, target);
+                List<ItemStack> drops = GrassQuality.drops(level, base, mob.getRandom());
                 level.destroyBlock(target, false, mob);
-                mob.tryCarry(new ItemStack(ModItems.GRASS_DANGO, YukkuriEntity.grassDangoCount(state)));
+                for (ItemStack drop : drops) {
+                    Block.popResource(level, base, drop);
+                }
             } else {
                 // true = drops its items, which CollectFoodGoal picks up and carries to the nest
                 level.destroyBlock(target, true, mob);
@@ -136,7 +143,7 @@ public class EatBlocksGoal extends Goal {
             } else {
                 // false = no item drops: it's eaten, not harvested
                 level.destroyBlock(target, false, mob);
-                mob.eatBlock(state);
+                mob.eatBlock(state, target);
             }
         }
         mob.rememberFood(target); // remember where this was, to come back to

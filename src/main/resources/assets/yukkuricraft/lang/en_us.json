@@ -20,5 +20,8 @@
   "tag.item.yukkuricraft.yukkuri_edible": "Yukkuri Food",
   "tag.item.yukkuricraft.yukkuri_sweets": "Yukkuri Sweets",
   "subtitles.yukkuricraft.gohei.forget": "Bonk",
-  "itemGroup.yukkuricraft.main": "Yukkuricraft"
+  "itemGroup.yukkuricraft.main": "Yukkuricraft",
+  "item.yukkuricraft.soft_grass": "Soft Grass",
+  "item.yukkuricraft.firm_grass": "Firm Grass",
+  "item.yukkuricraft.hard_grass": "Hard Grass"
 }

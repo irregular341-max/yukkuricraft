@@ -33,6 +33,7 @@ public final class EasyConditions {
     private static final int QUALITY_MAX = 10;     // a perfect plank room is 27, +8 for size, +2 for one entrance
     private static final int OPEN_MALUS = 15;      // open space (no real room at all)
     private static final int EXTRA_OPENING_MALUS = 5;
+    private static final int OPEN_RADIUS = 2;         // blocks from an open home that still count as being in it
     private static final double MESS_RADIUS = 5.0;
     private static final int MESS_MALUS = 4;
     private static final int MAX_MESS_MALUS = 12;
@@ -64,10 +65,12 @@ public final class EasyConditions {
         return Math.clamp((place.score() - QUALITY_NEUTRAL) / QUALITY_DIVISOR, QUALITY_MIN, QUALITY_MAX);
     });
 
-    // A malus when the home isn't walled in: open space, or more than one way in (every extra opening counts)
+    // A malus when the home isn't walled in: open space, or more than one way in (every extra opening counts). Only
+    // while it is inside the easy place itself (the room's own cells), or close to the nest block if the home is open
+    // space with no room around it to be inside of.
     public static final Condition NOT_WALLED_IN = register("not_walled_in", "Not walled in", y -> {
-        EasyPlace place = nearbyHomePlace(y);
-        if (place == null) {
+        EasyPlace place = y.getHomePlace();
+        if (place == null || !isInside(y, place)) {
             return 0.0;
         }
         if (place.tooOpen()) {
@@ -117,6 +120,21 @@ public final class EasyConditions {
     @Nullable
     private static EasyPlace nearbyHomePlace(YukkuriEntity yukkuri) {
         return isNearHome(yukkuri) ? yukkuri.getHomePlace() : null;
+    }
+
+    // Is it standing in one of the place's cells (up to a block above or below, for hopping)? An open place has just
+    // the one cell and no walls around it, so being within OPEN_RADIUS blocks of it counts instead.
+    private static boolean isInside(YukkuriEntity yukkuri, EasyPlace place) {
+        BlockPos at = yukkuri.blockPosition();
+        for (BlockPos cell : place.cells()) {
+            int dx = Math.abs(cell.getX() - at.getX());
+            int dz = Math.abs(cell.getZ() - at.getZ());
+            int dy = Math.abs(cell.getY() - at.getY());
+            if (place.tooOpen() ? dx <= OPEN_RADIUS && dz <= OPEN_RADIUS && dy <= 1 : dx == 0 && dz == 0 && dy <= 1) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isNearHome(YukkuriEntity yukkuri) {

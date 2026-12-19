@@ -27,6 +27,9 @@ public class ModCreativeTabs {
                         output.accept(ModItems.REIMU_BOW);
                         output.accept(ModItems.GOHEI);
                         output.accept(ModItems.GRASS_DANGO);
+                        output.accept(ModItems.SOFT_GRASS);
+                        output.accept(ModItems.FIRM_GRASS);
+                        output.accept(ModItems.HARD_GRASS);
                         output.accept(ModItems.BEAN_PASTE);
                     })
                     .build());

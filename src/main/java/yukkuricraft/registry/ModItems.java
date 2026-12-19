@@ -43,6 +43,13 @@ public class ModItems {
             new Item(new Item.Properties().food(
                     new FoodProperties.Builder().nutrition(3).saturationModifier(0.4f).build())));
 
+    // What a Yukkuri gets from breaking grass: soft grass is sweet, hard grass bitter (see food/GrassQuality). Only
+    // Yukkuri get these: a player breaking grass gets the usual drops. They have no food properties because only a
+    // Yukkuri eats them (see YukkuriFoods).
+    public static final Item SOFT_GRASS = register("soft_grass", new Item(new Item.Properties()));
+    public static final Item FIRM_GRASS = register("firm_grass", new Item(new Item.Properties()));
+    public static final Item HARD_GRASS = register("hard_grass", new Item(new Item.Properties()));
+
     // What Reimu and Marisa Yukkuri are filled with: they drop it when they die. See YukkuriType for who drops what.
     public static final Item BEAN_PASTE = register("bean_paste",
             new Item(new Item.Properties().food(
@@ -73,6 +80,9 @@ public class ModItems {
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FOOD_AND_DRINKS)
                 .register(entries -> {
                     entries.accept(GRASS_DANGO);
+                    entries.accept(SOFT_GRASS);
+                    entries.accept(FIRM_GRASS);
+                    entries.accept(HARD_GRASS);
                     entries.accept(BEAN_PASTE);
                 });
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.SPAWN_EGGS)

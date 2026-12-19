@@ -93,6 +93,7 @@ import yukkuricraft.entity.ai.AvoidPoopGoal;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.food.Flavor;
 import yukkuricraft.food.FoodValue;
+import yukkuricraft.food.GrassQuality;
 import yukkuricraft.food.Taste;
 import yukkuricraft.food.YukkuriFoods;
 import yukkuricraft.entity.ai.CollectFoodGoal;
@@ -2149,7 +2150,13 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     }
 
     // Same, for a block the Yukkuri just broke and ate
-    public void eatBlock(BlockState state) {
+    public void eatBlock(BlockState state, BlockPos pos) {
+        if (isGrass(state)) {
+            // Grass eaten where it grows is as soft or hard as the patch: soft is sweet, hard is bitter
+            GrassQuality.Grade grade = GrassQuality.bite(this.level(), pos, this.random);
+            consume(YukkuriFoods.of(new ItemStack(grade.item())));
+            return;
+        }
         consume(YukkuriFoods.of(state));
     }
 
@@ -2755,7 +2762,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         }
     }
 
-    // Blocks worth harvesting: ripe crops, flowers and sugar cane drop food; grass is turned into grass dango
+    // Blocks worth harvesting: ripe crops, flowers and sugar cane drop food; grass drops soft, firm and hard grass
     public static boolean isForageable(BlockState state) {
         if (state.is(BlockTags.CROPS)) {
             return state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state);
