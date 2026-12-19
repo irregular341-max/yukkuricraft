@@ -89,6 +89,7 @@ import software.bernie.geckolib.util.GeckoLibUtil;
 import yukkuricraft.Yukkuricraft;
 import yukkuricraft.easy.EasyMeter;
 import yukkuricraft.easy.EasyModifiers;
+import yukkuricraft.entity.ai.AvoidPoopGoal;
 import yukkuricraft.entity.ai.BuildNestGoal;
 import yukkuricraft.food.Flavor;
 import yukkuricraft.food.FoodValue;
@@ -334,6 +335,19 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // level. An ako doesn't last that long: it poops itself to death after this many seconds at zero.
     private static final int RECOVER_EASY = 10;
     private static final int AKO_DEATH_SECONDS = 5;
+    // Dirtiness: what makes a Yukkuri dirty (see makeDirty), and what keeps it clean. At home a little wears off by
+    // itself; lick-lick will clean it properly (see clean). Past FILTHY it is a mess, and easy suffers (EasyConditions.DIRTY).
+    public static final float MAX_DIRT = 100.0f;
+    public static final float FILTHY = 60.0f;
+    private static final float DIRT_POOP = 3.0f;            // any poop
+    private static final float DIRT_POOP_DESPERATE = 15.0f; // one it couldn't hold in: it went where it stood
+    private static final float DIRT_POOP_ON_THE_SPOT = 7.0f; // an upset one, with no time to pick a spot
+    private static final float DIRT_PER_PASTE_SECOND = 5.0f; // standing in bean paste
+    private static final double PASTE_TOUCH_RADIUS = 1.5;
+    private static final float DIRT_PER_MUD_SECOND = 2.0f;
+    private static final float DIRT_PER_BLOCK_DUG = 3.0f;
+    private static final float DIRT_PER_SWEETNESS = 0.15f;  // sticky sweets: a cake slice (30) adds 4.5
+    private static final float DIRT_AT_HOME_LOSS = 0.05f;   // per second, at home
     private static final float POOP_THRESHOLD = 10.0f;     // it needs to go after eating this much
     private static final float DESPERATE_FACTOR = 1.5f;     // and can't wait any longer at this much
     private static final float MAX_BOWEL = POOP_THRESHOLD * 3.0f;
@@ -382,6 +396,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     private boolean danced;                       // the young have done the poo poo dance for the poop they need to do
     private float soloDanceRoll = this.random.nextFloat(); // below SOLO_DANCE_CHANCE, an ako can dance without a parent
     private int zeroEasySeconds;
+    private float dirt;                           // 0 (clean) to 100 (filthy)
     private float tongueSpoilage;                 // 0 (tough) to 100 (spoiled): sweets spoil it, bitter food toughens it
 
     // The nest assigned to this Yukkuri (shared with one partner of a different type), or null. Saved.
@@ -498,6 +513,10 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     public static final int POSE_DANCE = 3;        // the poo poo dance
     public static final int POSE_DANCE_QUICK = 4;
 
+    // Dirtiness, 0 (clean) to 100 (filthy). Synced so the client can show it (and, one day, draw it).
+    private static final EntityDataAccessor<Integer> DIRT =
+            SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.INT);
+
     // Anti-easiness syndrome: easy hit zero, and it can't do anything until it has recovered
     private static final EntityDataAccessor<Boolean> ANTI_EASY =
             SynchedEntityData.defineId(YukkuriEntity.class, EntityDataSerializers.BOOLEAN);
@@ -556,6 +575,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         tag.putFloat("TongueSpoilage", this.tongueSpoilage);
         tag.putFloat("Bowel", this.bowel);
         tag.putFloat("Hydration", this.hydration);
+        tag.putFloat("Dirt", this.dirt);
         tag.putBoolean("Danced", this.danced);
         tag.putBoolean("AntiEasy", this.isAntiEasy());
         tag.putInt("ZeroEasySeconds", this.zeroEasySeconds);
@@ -677,6 +697,8 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             this.hydration = Math.clamp(tag.getFloat("Hydration"), 0.0f, MAX_HYDRATION);
         }
         this.danced = tag.getBoolean("Danced");
+        this.dirt = Math.clamp(tag.getFloat("Dirt"), 0.0f, MAX_DIRT);
+        this.entityData.set(DIRT, Math.round(this.dirt));
         this.entityData.set(ANTI_EASY, tag.getBoolean("AntiEasy"));
         this.zeroEasySeconds = tag.getInt("ZeroEasySeconds");
         if (tag.contains("TongueSpoilage")) {
@@ -872,6 +894,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         builder.define(EASY_TARGET, 50);
         builder.define(POOP_POSE, POSE_NONE);
         builder.define(ANTI_EASY, false);
+        builder.define(DIRT, 0);
     }
 
     public boolean isNewborn() {
@@ -904,6 +927,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.goalSelector.addGoal(3, new BreedGoal(this, 1.0));
         this.goalSelector.addGoal(4, new EatDroppedFoodGoal(this, 1.1)); // food, and sweets (even when full)
         this.goalSelector.addGoal(4, new EatStashGoal(this, 1.0));
+        this.goalSelector.addGoal(4, new AvoidPoopGoal(this, 1.2));   // keeps away from bean paste lying about
         this.goalSelector.addGoal(2, new PoopGoal(this, 1.0, true));  // after something upsetting: at once, right here
         this.goalSelector.addGoal(5, new PoopGoal(this, 1.0));        // after eating: when it needs to, away from home
         this.goalSelector.addGoal(5, new DrinkWaterGoal(this, 1.0));  // an adult needs water to poop properly
@@ -969,6 +993,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
                 this.syncEasy();
                 this.hydration = Math.max(0.0f, this.hydration - HYDRATION_LOSS);
                 this.updateAntiEasy();
+                this.tickDirt();
             }
             if (!this.route.isEmpty() && this.tickCount - this.routeUsedTick > ROUTE_STALE_TICKS) {
                 this.route.clear(); // no goal is following it any more (it found food, or turned to something else)
@@ -1178,6 +1203,12 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         b.add("Hunger", this.hunger + "/" + MAX_HUNGER).bar(this.hunger * 100 / MAX_HUNGER)
                 .level(hungerLevel(this.hunger)).compact();
         b.add("Easy", this.getEasy() + "/100").bar(this.getEasy()).level(easyLevel(this.getEasy())).compact();
+        int dirtiness = this.getDirt();
+        Entry dirtLine = b.add("Dirt", dirtiness + "/100").bar(dirtiness)
+                .level(dirtiness >= FILTHY ? GoheiReport.WARN : GoheiReport.NORMAL);
+        if (dirtiness >= 20) {
+            dirtLine.compact(); // only worth the compact view once it shows
+        }
         if (this.isAntiEasy()) {
             b.add("Condition", "anti-easiness syndrome: it can't do anything until it is easier").bad().compact();
         } else if (this.isNewborn() && this.getEasy() <= 0) {
@@ -1279,6 +1310,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         for (Flavor flavor : Flavor.values()) {
             sortTaste(flavor.preference(), flavor.label(), likes, dislikes);
         }
+        b.add("Human food", "loves it, more than natural food (not bitter or salty ones)");
         b.add("Likes", likes.isEmpty() ? "nothing in particular" : String.join(", ", likes));
         b.add("Dislikes", dislikes.isEmpty() ? "nothing in particular" : String.join(", ", dislikes));
     }
@@ -1902,6 +1934,46 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         this.hydration = Math.clamp(hydration, 0.0f, MAX_HYDRATION);
     }
 
+    // ---- Dirtiness ----
+
+    // 0 (clean) to 100 (filthy); the client has it too
+    public int getDirt() {
+        return this.entityData.get(DIRT);
+    }
+
+    public void makeDirty(float amount) {
+        this.setDirt(this.dirt + amount);
+    }
+
+    // Lick-lick (and anything else that cleans) calls this
+    @SuppressWarnings("unused") // used by the features that build on dirtiness
+    public void clean(float amount) {
+        this.setDirt(this.dirt - amount);
+    }
+
+    public void setDirt(float dirt) {
+        this.dirt = Math.clamp(dirt, 0.0f, MAX_DIRT);
+        this.entityData.set(DIRT, Math.round(this.dirt));
+    }
+
+    // Once a second: standing in bean paste or mud makes it dirtier. Otherwise, at home, a little wears off.
+    private void tickDirt() {
+        float gain = 0.0f;
+        if (!this.level().getEntitiesOfClass(ItemEntity.class, this.getBoundingBox().inflate(PASTE_TOUCH_RADIUS),
+                item -> item.getItem().is(ModItems.BEAN_PASTE)).isEmpty()) {
+            gain += DIRT_PER_PASTE_SECOND;
+        }
+        if (this.level().getBlockState(this.getOnPos()).is(Blocks.MUD)) {
+            gain += DIRT_PER_MUD_SECOND;
+        }
+        BlockPos home = this.getHomePos();
+        if (gain > 0.0f) {
+            this.makeDirty(gain);
+        } else if (this.dirt > 0.0f && home != null && home.distSqr(this.blockPosition()) <= 64.0) {
+            this.clean(DIRT_AT_HOME_LOSS);
+        }
+    }
+
     // ---- Anti-easiness syndrome ----
 
     public boolean isAntiEasy() {
@@ -1969,9 +2041,16 @@ public class YukkuriEntity extends Animal implements GeoEntity {
     // It poops. What comes out is bean paste (it is what they are made of), which it won't eat and which revolts it
     // to see. Afterwards it forgets its uneasy memories and feels better, the more it had been carrying around.
     public void poop() {
+        this.poop(false);
+    }
+
+    // onTheSpot: an upset one that had no time to pick a place (it gets dirtier, and so does one that couldn't hold it)
+    public void poop(boolean onTheSpot) {
         if (this.level().isClientSide()) {
             return;
         }
+        this.makeDirty(DIRT_POOP + (this.isDesperateToPoop() ? DIRT_POOP_DESPERATE : 0.0f)
+                + (onTheSpot ? DIRT_POOP_ON_THE_SPOT : 0.0f));
         ItemStack paste = new ItemStack(ModItems.BEAN_PASTE);
         this.spawnAtLocation(paste);
         this.playSound(SoundEvents.SLIME_SQUISH_SMALL, 1.0f, 1.0f);
@@ -2082,6 +2161,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
         float taste = Taste.judge(this, food); // judged by the tongue it has now, before this bite changes it
         this.tongueSpoilage = Math.clamp(this.tongueSpoilage + Taste.spoilageChange(food, this.isBaby()),
                 0.0f, Taste.MAX_SPOILAGE);
+        this.makeDirty(food.sweetness() * DIRT_PER_SWEETNESS);
         if (taste >= TASTE_NOTICED) {
             this.addEasyModifier(EasyModifiers.TASTY, Math.min(taste, MAX_TASTE_STRENGTH));
         } else if (taste <= -TASTE_NOTICED) {
@@ -2141,6 +2221,7 @@ public class YukkuriEntity extends Animal implements GeoEntity {
             this.digFatigue = 0;
             this.hunger = Math.max(0, this.hunger - 1);
         }
+        this.makeDirty(DIRT_PER_BLOCK_DUG);
     }
 
     // Gives up the nest (an adult) or birth nest (a baby) for good: it becomes free to settle or dig

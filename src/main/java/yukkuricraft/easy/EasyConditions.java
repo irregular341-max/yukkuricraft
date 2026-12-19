@@ -39,6 +39,8 @@ public final class EasyConditions {
     private static final double HOME_RADIUS = 8.0;
     private static final double FAMILY_RADIUS = 10.0;
     private static final double CONSTIPATED_MALUS = 10.0;
+    private static final double CLEAN_UNTIL = 20.0; // dirt up to here goes unnoticed
+    private static final double DIRT_MALUS = 15.0;   // at filthy
 
     // Empty at -30, neutral at about two thirds full, +15 when full
     public static final Condition STOMACH = register("stomach", "Stomach",
@@ -77,6 +79,10 @@ public final class EasyConditions {
     // Needing to poop: nothing at first, then more and more uncomfortable the longer it holds it
     public static final Condition NEEDS_TO_POOP = register("needs_to_poop", "Needs to poop",
             y -> -15.0 * Math.clamp(y.getBowelUrge() - 0.5f, 0.0f, 1.0f));
+
+    // Dirt: unnoticed up to 20, then more and more miserable, -15 when filthy
+    public static final Condition DIRTY = register("dirty", "Dirty",
+            y -> -DIRT_MALUS * Math.clamp((y.getDirt() - CLEAN_UNTIL) / (YukkuriEntity.MAX_DIRT - CLEAN_UNTIL), 0.0, 1.0));
 
     // Having to go and not being able to (too dry, or no parent near to do the poo poo dance with)
     public static final Condition CONSTIPATED = register("constipated", "Constipated",

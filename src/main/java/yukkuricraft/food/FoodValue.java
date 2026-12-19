@@ -7,12 +7,23 @@ import org.jetbrains.annotations.Nullable;
 // of food it is, if it is one that can be liked or disliked (see Flavor).
 //
 // Sweetness and bitterness are what spoil or toughen a tongue, and what it likes or hates (see Taste).
-public record FoodValue(int hunger, int sweetness, int bitterness, @Nullable Flavor flavor) {
+//
+// human: it is human food (bread, cake, stew: something people made, not something found in nature). Every Yukkuri
+// loves it, more than anything it could find outside, unless it is bitter or salty (see Taste and YukkuriFoods).
+public record FoodValue(int hunger, int sweetness, int bitterness, @Nullable Flavor flavor, boolean human) {
     public static final FoodValue NONE = new FoodValue(0, 0);
 
     // A food with no particular taste beyond its sweetness
     public FoodValue(int hunger, int sweetness) {
         this(hunger, sweetness, 0, null);
+    }
+
+    public FoodValue(int hunger, int sweetness, int bitterness, @Nullable Flavor flavor) {
+        this(hunger, sweetness, bitterness, flavor, false);
+    }
+
+    public FoodValue withHuman(boolean human) {
+        return human == this.human ? this : new FoodValue(this.hunger, this.sweetness, this.bitterness, this.flavor, human);
     }
 
     public boolean isFood() {

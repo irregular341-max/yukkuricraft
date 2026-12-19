@@ -14,11 +14,14 @@ public final class Taste {
     private static final float SPOIL_PER_SWEETNESS = 0.3f;   // a cake slice (30) spoils a tongue by 9
     private static final float TOUGHEN_PER_BITTERNESS = 0.2f; // a bite of grass (4) toughens it by 0.8
     private static final float BABY_FACTOR = 2.0f;
+    // Human food is loved by every Yukkuri, whatever its tastes: more than a cake's sweetness does for a plain tongue,
+    // and more than any one liked kind of natural food (at most +0.5)
+    public static final float HUMAN_FOOD_BONUS = 1.5f;
 
     private Taste() {
     }
 
-    // How much better (or worse) than plain this food tastes to this Yukkuri, as it is now: about -3 to +3.
+    // How much better (or worse) than plain this food tastes to this Yukkuri, as it is now: about -3 to +5.
     // It is on top of what eating already gives (the meal itself and sweetness, see EasyModifiers.ATE), so it only
     // counts what the Yukkuri's own tongue and taste add: a spoiled tongue and a sweet tooth enjoy sweets more,
     // a spoiled tongue hates bitterness more, and a liked (or disliked) kind of food adds (or takes) up to half.
@@ -29,6 +32,9 @@ public final class Taste {
         taste -= food.bitterness() / 10.0f * (1.0f + spoilage / 50.0f);
         if (food.flavor() != null) {
             taste += 0.5f * yukkuri.getStat(food.flavor().preference());
+        }
+        if (food.human()) {
+            taste += HUMAN_FOOD_BONUS; // (never bitter or salty: YukkuriFoods doesn't count those as human food)
         }
         return taste;
     }

@@ -139,6 +139,16 @@
 					]
 				},
 				{
+					"name": "Accessory",
+					"parent": "upperBody",
+					"pivot": [0, 2, 0]
+				},
+				{
+					"name": "Hair",
+					"parent": "upperBody",
+					"pivot": [0, 2, 0]
+				},
+				{
 					"name": "eyes",
 					"parent": "bodyUpper",
 					"pivot": [0.5, 1.35, -0.925]
@@ -183,16 +193,6 @@
 							}
 						}
 					]
-				},
-				{
-					"name": "Hair",
-					"parent": "fullBody",
-					"pivot": [0, 2, 0]
-				},
-				{
-					"name": "Accessory",
-					"parent": "fullBody",
-					"pivot": [0, 2, 0]
 				}
 			]
 		}

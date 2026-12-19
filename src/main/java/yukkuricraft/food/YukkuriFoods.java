@@ -14,6 +14,7 @@ import yukkuricraft.entity.YukkuriEntity;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 // What every food is worth to a Yukkuri: one place, so balancing the diet means editing a few lines here.
 //
@@ -28,6 +29,18 @@ public final class YukkuriFoods {
     private static final int GRASS_BITTERNESS = 4;
 
     private static final Map<Item, FoodValue> OVERRIDES = new HashMap<>();
+
+    // Human food is any food people make, that isn't bitter or salty: everything with food properties except what
+    // they could find in nature (NATURAL), and salty things (SALTY: meat, fish, kelp and the stews with them). A cake
+    // has no food properties, so it is listed in HUMAN. Every Yukkuri loves it more than natural food (see Taste).
+    private static final Set<Item> NATURAL = Set.of(Items.APPLE, Items.SWEET_BERRIES, Items.GLOW_BERRIES,
+            Items.MELON_SLICE, Items.CARROT, Items.POTATO, Items.BEETROOT, Items.CHORUS_FRUIT,
+            Items.POISONOUS_POTATO, Items.SPIDER_EYE);
+    private static final Set<Item> SALTY = Set.of(Items.BEEF, Items.COOKED_BEEF, Items.PORKCHOP, Items.COOKED_PORKCHOP,
+            Items.MUTTON, Items.COOKED_MUTTON, Items.CHICKEN, Items.COOKED_CHICKEN, Items.RABBIT, Items.COOKED_RABBIT,
+            Items.COD, Items.COOKED_COD, Items.SALMON, Items.COOKED_SALMON, Items.TROPICAL_FISH, Items.PUFFERFISH,
+            Items.ROTTEN_FLESH, Items.DRIED_KELP, Items.RABBIT_STEW);
+    private static final Set<Item> HUMAN = Set.of(Items.CAKE);
 
     static {
         // Sweets: fill more than they do for a person, and the sweeter, the happier it is
@@ -70,16 +83,26 @@ public final class YukkuriFoods {
         if (stack.isEmpty() || stack.is(YukkuriEntity.INEDIBLE)) {
             return FoodValue.NONE;
         }
+        boolean human = isHumanFood(stack);
         FoodValue listed = OVERRIDES.get(stack.getItem());
         if (listed != null) {
-            return listed;
+            return listed.withHuman(human && listed.bitterness() == 0);
         }
         int sweetness = stack.is(YukkuriEntity.SWEETS) ? DEFAULT_SWEETNESS : 0;
         FoodProperties food = stack.get(DataComponents.FOOD);
         if (food != null) {
-            return new FoodValue(Math.max(1, food.nutrition()), sweetness);
+            return new FoodValue(Math.max(1, food.nutrition()), sweetness).withHuman(human);
         }
         return stack.is(YukkuriEntity.EDIBLE) ? new FoodValue(1, sweetness, 0, Flavor.GRASS) : FoodValue.NONE;
+    }
+
+    // Something people made (not found in nature), and neither salty nor bitter
+    public static boolean isHumanFood(ItemStack stack) {
+        Item item = stack.getItem();
+        if (SALTY.contains(item) || NATURAL.contains(item) || stack.is(YukkuriEntity.INEDIBLE)) {
+            return false;
+        }
+        return HUMAN.contains(item) || stack.has(DataComponents.FOOD);
     }
 
     // What a block it breaks and eats is worth: crops 2, other edible plants 1 (grass is bitter), nothing else

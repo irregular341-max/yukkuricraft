@@ -28,7 +28,7 @@ public class PoopGoal extends Goal {
     public static final int ANIMATION_TICKS = 30;
     public static final double QUICK_SPEED = 1.5;
     private static final double DROP_AT = 0.65;
-    // The young (ako and ko) do the poo poo dance first (animation.yukkuri.poopoo_dance, 4 seconds), or they are
+    // The young (ako and ko) do the poo poo dance at their spot, right before they squat (animation.yukkuri.poopoo_dance, 4 seconds), or they are
     // constipated. An upset one does it QUICK_SPEED times as fast too.
     public static final int DANCE_TICKS = 80;
     private static final double ARRIVED_SQR = 2.25; // 1.5 blocks
@@ -141,20 +141,6 @@ public class PoopGoal extends Goal {
         if (spot == null) {
             return;
         }
-        if (mob.mustDance()) {
-            // Right where it stands, before anything else
-            mob.getNavigation().stop();
-            if (dance == 0) {
-                mob.setPoopPose(quick ? YukkuriEntity.POSE_DANCE_QUICK : YukkuriEntity.POSE_DANCE);
-            }
-            dance++;
-            if (dance >= (int) Math.round(quick ? DANCE_TICKS / QUICK_SPEED : DANCE_TICKS)) {
-                mob.setDanced(true);
-                mob.setPoopPose(YukkuriEntity.POSE_NONE);
-                dance = 0;
-            }
-            return;
-        }
         ticks++;
         boolean there = mob.distanceToSqr(Vec3.atBottomCenterOf(spot)) <= ARRIVED_SQR
                 || ticks >= TRIP_LIMIT; // out of time: here will do
@@ -166,6 +152,19 @@ public class PoopGoal extends Goal {
             return;
         }
         mob.getNavigation().stop();
+        if (mob.mustDance()) {
+            // Once it is at its spot and just before it squats
+            if (dance == 0) {
+                mob.setPoopPose(quick ? YukkuriEntity.POSE_DANCE_QUICK : YukkuriEntity.POSE_DANCE);
+            }
+            dance++;
+            if (dance >= (int) Math.round(quick ? DANCE_TICKS / QUICK_SPEED : DANCE_TICKS)) {
+                mob.setDanced(true);
+                mob.setPoopPose(YukkuriEntity.POSE_NONE);
+                dance = 0;
+            }
+            return;
+        }
         if (squat == 0) {
             mob.setPoopPose(quick ? YukkuriEntity.POSE_POOP_QUICK : YukkuriEntity.POSE_POOP);
         }
@@ -173,7 +172,7 @@ public class PoopGoal extends Goal {
         squat++;
         if (!dropped && squat >= length * DROP_AT) {
             dropped = true;
-            mob.poop(); // at the release, partway through the animation
+            mob.poop(quick); // at the release, partway through the animation
         }
         if (squat >= length) {
             spot = null; // the animation is over (stop() puts it back to standing)
